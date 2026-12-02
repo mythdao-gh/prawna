@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/prawna-roll",
+    "crates/prawna-roll-cli",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+clap = { version = "4", features = ["derive"] }
+rayon = "1"
+anyhow = "1"

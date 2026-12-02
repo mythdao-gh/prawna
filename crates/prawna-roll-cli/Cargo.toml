@@ -1,0 +1,11 @@
+[package]
+name = "prawna-roll-cli"
+description = "CLI for prawna-roll, the Rust Roadroller port"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+prawna-roll = { path = "../prawna-roll" }
+clap = { workspace = true }
+anyhow = { workspace = true }
