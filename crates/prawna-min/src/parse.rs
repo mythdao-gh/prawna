@@ -30,7 +30,10 @@ pub fn parse_sources(named: &[(String, String)]) -> Result<ParsedJob, Error> {
 
 fn parse_bundle(name: &str, source: &str) -> Result<ParsedBundle, Error> {
     let cm: Lrc<SourceMap> = Lrc::new(SourceMap::default());
-    let fm = cm.new_source_file(Lrc::new(FileName::Custom(name.to_string())), source.to_string());
+    let fm = cm.new_source_file(
+        Lrc::new(FileName::Custom(name.to_string())),
+        source.to_string(),
+    );
     let syntax = Syntax::Es(EsSyntax {
         allow_return_outside_function: true,
         auto_accessors: true,

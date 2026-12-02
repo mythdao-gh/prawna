@@ -1,0 +1,15 @@
+{
+  "name": "@prawna/loader",
+  "version": "0.0.1",
+  "description": "ESM-to-custom-loader layer: transform a minified module graph into calls to a configurable import Helper",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./runtime": "./src/runtime.js"
+  },
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "license": "MIT"
+}

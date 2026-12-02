@@ -14,6 +14,12 @@ for implementation state.
   dedup, and hoisting passes, composed with SWC compress+mangle.
 - `prawna-min-cli` — command line interface.
 
+## Packages
+
+- `@prawna/loader` — ESM-to-custom-loader layer: transforms a minified
+  module graph into content-addressed chunks loaded through a pluggable
+  Helper (in-memory by default, chain provider in Phase 4).
+
 ## Requirements
 
 - Rust (stable), Node.js (for the end-to-end decode tests), Foundry (later phases).

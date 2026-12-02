@@ -38,16 +38,18 @@ pub fn dedup_functions(parsed: &mut ParsedJob, min_savings_bytes: usize) -> Dedu
             let ModuleItem::Stmt(Stmt::Decl(Decl::Fn(f))) = item else {
                 continue;
             };
-            let Some(body) = &f.function.body else { continue };
+            let Some(body) = &f.function.body else {
+                continue;
+            };
             if body.stmts.is_empty() {
                 continue;
             }
-            let body_bytes: usize = body
-                .stmts
-                .iter()
-                .map(|s| format!("{:?}", s).len())
-                .sum();
-            let mut safety = Safety { this: false, self_prop: false, name: &f.ident.sym };
+            let body_bytes: usize = body.stmts.iter().map(|s| format!("{:?}", s).len()).sum();
+            let mut safety = Safety {
+                this: false,
+                self_prop: false,
+                name: &f.ident.sym,
+            };
             // visit the body, not the Function: our visit_function override
             // (stop at nested scopes) would swallow the root call too
             f.function.body.visit_with(&mut safety);
@@ -85,10 +87,7 @@ pub fn dedup_functions(parsed: &mut ParsedJob, min_savings_bytes: usize) -> Dedu
             stats.bytes_saved += est_savings;
             for &dup_idx in &group[1..] {
                 let dup = &candidates[dup_idx];
-                replacements.insert(
-                    dup.index,
-                    make_forwarder(&dup.ident, &primary.ident),
-                );
+                replacements.insert(dup.index, make_forwarder(&dup.ident, &primary.ident));
             }
         }
         for (index, decl) in replacements {
@@ -203,12 +202,9 @@ console.log(alpha(1, 2), beta(1, 2), gamma(3));
         let mut parsed = parse_sources(&[("test.js".into(), src)]).unwrap();
         let stats = dedup_functions(&mut parsed, 0);
         assert_eq!(stats.merged, 1);
-        let out = crate::parse::emit_program(
-            &parsed.bundles[0].program,
-            &parsed.bundles[0].cm,
-            true,
-        )
-        .unwrap();
+        let out =
+            crate::parse::emit_program(&parsed.bundles[0].program, &parsed.bundles[0].cm, true)
+                .unwrap();
         assert!(out.contains("apply"));
         assert!(!out.contains("const t=a*2+b;return t-1}function beta"));
     }

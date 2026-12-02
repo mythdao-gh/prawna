@@ -139,7 +139,10 @@ console.log(o1.f(), o2.f());
     let mut passes = Passes::default();
     passes.swc_minify = false;
     let out = check("this_capture", src, passes);
-    assert!(!out.contains("apply(this,arguments)"), "this-capturing fns merged:\n{out}");
+    assert!(
+        !out.contains("apply(this,arguments)"),
+        "this-capturing fns merged:\n{out}"
+    );
 }
 
 #[test]
@@ -155,7 +158,10 @@ console.log(o.alpha);
     passes.hoist_props = false;
     passes.fn_dedup = false;
     let out = check("opt_out", src, passes);
-    assert!(out.contains("alpha"), "properties pass was not disabled:\n{out}");
+    assert!(
+        out.contains("alpha"),
+        "properties pass was not disabled:\n{out}"
+    );
 }
 
 #[test]

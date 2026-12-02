@@ -3,8 +3,8 @@
 Living document. Append entries at the top of each section as work lands;
 `PLAN.md` holds the approved design and is not edited for status.
 
-Current phase: Phase 2 — The minifier shrinks the graph (proof landed;
-benchmark below, pending your sign-off before moving to Phase 3).
+Current phase: Phase 3 — The loader runs a graph off-chain (proof landed;
+see below, pending your sign-off before moving to Phase 4).
 
 ## Cost basis (decision D-5)
 
@@ -19,7 +19,7 @@ benchmark below, pending your sign-off before moving to Phase 3).
 |---|---|---|
 | 1 Compression economics are real | proof landed | see below |
 | 2 The minifier shrinks the graph | proof landed | see below |
-| 3 The loader runs a graph off-chain | not started | — |
+| 3 The loader runs a graph off-chain | proof landed | see below |
 | 4 The Gateway serves a chunk on a Base fork | not started | — |
 | 5 One command from app to chain | not started | — |
 | 6 It holds at scale | not started | — |
@@ -71,6 +71,32 @@ win of dedup is smaller than raw bytes once Roadroller runs on top (the CM
 compressor dedupes similar content itself); measure the composed pipeline
 in Phase 6.
 
+## Phase 3 proof (2026-12-01)
+
+`packages/loader` landed: the ESM-to-custom-loader layer. `assemble()` walks
+the module graph, transforms each module into a `__register` chunk, and
+resolves star re-exports to explicit signatures (ambiguity = build error,
+matching ESM). The runtime loads in two phases — async prefetch of every
+reachable chunk through a pluggable provider, then synchronous instantiate
++ evaluate in dependency postorder. Default provider is in-memory; the
+chain provider (EIP-1193) is a drop-in for Phase 4.
+
+Acceptance status: Fixture app loads through a local Helper ✓ (5 node:test
+tests + a 200-module generated graph with star re-exports and live
+bindings); star re-exports resolve identically to native ESM ✓ (verified
+including the last-wins ambiguity rule); a second Helper/Identifier plugs
+in by config only ✓ (provider + identifier are both injectable; the
+default identifier is a content hash so identical modules share a chunk).
+
+Chunk identifiers are content-derived (fnv1a-64 of the transformed source),
+which gives free dedup and self-verifying chunks — the on-chain publisher
+(Phase 4) will use the same scheme with keccak256 for CREATE2 addressing.
+
+Unsupported subset (documented, fenced for this phase): cyclic imports
+(acyclic graphs only — the plan's hard part); dynamic `import()`; compound
+assignment of an exported binding inside a larger expression. Each fails
+loudly (build error), never silently mis-transformed.
+
 ## Future work — Phase 1 optimization tuning
 
 Leads recorded 2026-12-01 so they are not lost. None are started. Revisit
@@ -111,6 +137,22 @@ list in the order shown.
 
 ## Gotchas found
 
+- 2026-12-01 (Phase 3): `__reexportAll` copying a descriptor captures the
+  exporter's getter closure; if the exporter's `__export` redefines the
+  property on reassignment, the copied getter goes stale (live bindings
+  through star chains silently freeze). Fix: `__export` mutates a shared
+  per-name cell, and the getter reads through it, so descriptor copies
+  stay live. Covered by the two-hop star-chain test.
+- 2026-12-01 (Phase 3): identifier rewriting must mask namespace member
+  accesses (`ns.prop`) before rewriting named imports, or a named import
+  sharing the property's name double-rewrites (`lib.PI` + `import { PI }`
+  produced `__import(id).__import(id)["PI"]`). One combined pass with
+  masking, never sequential whole-string passes.
+- 2026-12-01 (Phase 3): assignment re-export for live bindings must skip
+  the declaration statement itself (`let counter = 0` already exports at
+  declaration; rewriting it produced `let (counter = 0)`).
+- 2026-12-01 (Phase 3): bootstrap source must strip ESM `export` keywords
+  before eval — a script context rejects module syntax.
 - 2026-12-01 (Phase 2): `swc_ecma_minifier::optimize` mangles WRONG unless
   the input has been through `swc_ecma_transforms_base::resolver` with the
   same `Mark`s passed in `ExtraOptions` — without it, distinct bindings
@@ -180,6 +222,11 @@ list in the order shown.
 - 2026-12-01: `PLAN.md` drafted, reviewed, and approved with decisions D-1
   (versioned wire format), D-2 (names stand), D-3 (Safe web client fixture),
   D-4 (UUPS), D-5 (ETH/USD snapshot + pinned base fee). `PROGRESS.md` opened.
+- 2026-12-01: Phase 3 implemented. `packages/loader` (pure ESM JS, no
+  deps): `src/transform.js` (module analysis + register-call transform),
+  `src/runtime.js` (two-phase loader + memory provider + bootstrap), and
+  `src/index.js` (graph walk + signature resolution + content-addressed
+  chunk assembly). 5 node:test tests + a 200-module generated graph pass.
 - 2026-12-01: Phase 2 implemented. `prawna-min` library + CLI: pobf
   property machinery ported (collect/classify/rewrite/keys/builtins/parse,
   minification variant — deterministic short names, no random Symbols, no

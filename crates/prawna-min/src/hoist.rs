@@ -45,26 +45,75 @@ const PURE_NAMESPACES: &[(&str, &[&str])] = &[
     ),
     ("JSON", &["stringify", "parse"]),
     ("String", &["fromCharCode", "fromCodePoint", "raw"]),
-    ("Number", &["isFinite", "isInteger", "isNaN", "isSafeInteger", "parseFloat", "parseInt"]),
-    ("Object", &["keys", "values", "entries", "fromEntries", "freeze", "assign", "create"]),
+    (
+        "Number",
+        &[
+            "isFinite",
+            "isInteger",
+            "isNaN",
+            "isSafeInteger",
+            "parseFloat",
+            "parseInt",
+        ],
+    ),
+    (
+        "Object",
+        &[
+            "keys",
+            "values",
+            "entries",
+            "fromEntries",
+            "freeze",
+            "assign",
+            "create",
+        ],
+    ),
     ("Array", &["isArray", "of", "from"]),
 ];
 
 const PURE_METHODS: &[&str] = &[
-    "toString", "toUpperCase", "toLowerCase", "trim", "trimStart", "trimEnd", "split", "join",
-    "slice", "concat", "indexOf", "lastIndexOf", "includes", "startsWith", "endsWith", "repeat",
-    "padStart", "padEnd", "charAt", "charCodeAt", "codePointAt", "replace", "replaceAll", "map",
-    "filter", "reduce", "flat", "flatMap", "at", "valueOf", "toFixed", "toPrecision",
+    "toString",
+    "toUpperCase",
+    "toLowerCase",
+    "trim",
+    "trimStart",
+    "trimEnd",
+    "split",
+    "join",
+    "slice",
+    "concat",
+    "indexOf",
+    "lastIndexOf",
+    "includes",
+    "startsWith",
+    "endsWith",
+    "repeat",
+    "padStart",
+    "padEnd",
+    "charAt",
+    "charCodeAt",
+    "codePointAt",
+    "replace",
+    "replaceAll",
+    "map",
+    "filter",
+    "reduce",
+    "flat",
+    "flatMap",
+    "at",
+    "valueOf",
+    "toFixed",
+    "toPrecision",
 ];
 
 fn is_litish(expr: &Expr) -> bool {
     match expr {
         Expr::Lit(_) => true,
         Expr::Tpl(t) => t.exprs.iter().all(|e| is_litish(e)),
-        Expr::Array(a) => a
-            .elems
-            .iter()
-            .all(|e| e.as_ref().is_some_and(|e| e.spread.is_none() && is_litish(&e.expr))),
+        Expr::Array(a) => a.elems.iter().all(|e| {
+            e.as_ref()
+                .is_some_and(|e| e.spread.is_none() && is_litish(&e.expr))
+        }),
         Expr::Object(o) => o.props.iter().all(|p| match p {
             PropOrSpread::Prop(p) => match &**p {
                 Prop::KeyValue(kv) => {
@@ -76,8 +125,10 @@ fn is_litish(expr: &Expr) -> bool {
             PropOrSpread::Spread(_) => false,
         }),
         Expr::Unary(u) => {
-            matches!(u.op, UnaryOp::Minus | UnaryOp::Plus | UnaryOp::Bang | UnaryOp::TypeOf)
-                && is_litish(&u.arg)
+            matches!(
+                u.op,
+                UnaryOp::Minus | UnaryOp::Plus | UnaryOp::Bang | UnaryOp::TypeOf
+            ) && is_litish(&u.arg)
         }
         Expr::Paren(p) => is_litish(&p.expr),
         _ => false,
@@ -93,20 +144,30 @@ enum PureCall {
 }
 
 fn classify_pure_call(call: &CallExpr) -> Option<PureCall> {
-    if call.args.iter().any(|a| a.spread.is_some() || !is_litish(&a.expr)) {
+    if call
+        .args
+        .iter()
+        .any(|a| a.spread.is_some() || !is_litish(&a.expr))
+    {
         return None;
     }
-    let Callee::Expr(callee) = &call.callee else { return None };
-    let Expr::Member(member) = &**callee else { return None };
-    let MemberProp::Ident(method) = &member.prop else { return None };
+    let Callee::Expr(callee) = &call.callee else {
+        return None;
+    };
+    let Expr::Member(member) = &**callee else {
+        return None;
+    };
+    let MemberProp::Ident(method) = &member.prop else {
+        return None;
+    };
 
     if let Expr::Ident(ns) = &*member.obj
-        && PURE_NAMESPACES
-            .iter()
-            .any(|(name, methods)| *name == ns.sym.as_ref() && methods.contains(&method.sym.as_ref()))
-        {
-            return Some(PureCall::Namespace);
-        }
+        && PURE_NAMESPACES.iter().any(|(name, methods)| {
+            *name == ns.sym.as_ref() && methods.contains(&method.sym.as_ref())
+        })
+    {
+        return Some(PureCall::Namespace);
+    }
     if is_litish(&member.obj) && PURE_METHODS.contains(&method.sym.as_ref()) {
         return Some(PureCall::Method);
     }
@@ -234,13 +295,12 @@ pub fn hoist_pure_calls(parsed: &mut ParsedJob, min_savings_bytes: usize) -> Hoi
             // the injected const inits hold the canonical copy of each
             // hoisted call; rewriting them would produce `_h0 = _h0`
             fn visit_mut_var_declarator(&mut self, n: &mut VarDeclarator) {
-                if self.skip_var_init {
-                    if let Pat::Ident(b) = &n.name
-                        && b.id.sym.starts_with("_h")
-                    {
-                        self.skip_var_init = false;
-                        return; // do not descend into this init
-                    }
+                if self.skip_var_init
+                    && let Pat::Ident(b) = &n.name
+                    && b.id.sym.starts_with("_h")
+                {
+                    self.skip_var_init = false;
+                    return; // do not descend into this init
                 }
                 n.visit_mut_children_with(self);
             }
@@ -287,14 +347,19 @@ pub fn hoist_static_props(parsed: &mut ParsedJob, min_savings_bytes: usize) -> H
                 continue;
             }
             for decl in &var.decls {
-                let Pat::Ident(binding) = &decl.name else { continue };
+                let Pat::Ident(binding) = &decl.name else {
+                    continue;
+                };
                 let Some(init) = &decl.init else { continue };
                 let Expr::Object(obj) = &**init else { continue };
                 let plain = obj.props.iter().all(|p| match p {
                     PropOrSpread::Prop(p) => match &**p {
                         Prop::KeyValue(kv) => {
                             !matches!(kv.key, PropName::Computed(_))
-                                && !matches!(&*kv.value, Expr::Fn(_) | Expr::Arrow(_) | Expr::Class(_))
+                                && !matches!(
+                                    &*kv.value,
+                                    Expr::Fn(_) | Expr::Arrow(_) | Expr::Class(_)
+                                )
                         }
                         _ => false,
                     },
@@ -394,11 +459,7 @@ pub fn hoist_static_props(parsed: &mut ParsedJob, min_savings_bytes: usize) -> H
             // a top-level read at or before the declaration would execute
             // before the hoist const initializes
             let earliest_safe = base.decl_index + 1;
-            if reads
-                .top_level_indices
-                .iter()
-                .any(|&i| i < earliest_safe)
-            {
+            if reads.top_level_indices.iter().any(|&i| i < earliest_safe) {
                 continue;
             }
             let count = reads.nested + reads.top_level_indices.len();
@@ -462,9 +523,9 @@ pub fn hoist_static_props(parsed: &mut ParsedJob, min_savings_bytes: usize) -> H
                 n.visit_mut_children_with(self);
             }
         }
-        bundle
-            .program
-            .visit_mut_with(&mut PropReplacer { names: &all_rewrites });
+        bundle.program.visit_mut_with(&mut PropReplacer {
+            names: &all_rewrites,
+        });
 
         let Program::Module(module) = &mut bundle.program else {
             continue;

@@ -144,11 +144,7 @@ pub fn minify_job(job: &Job) -> Result<(Vec<(String, String)>, Stats), Error> {
                 let top_level_mark = swc_common::Mark::new();
                 swc_ecma_visit::VisitMutWith::visit_mut_with(
                     &mut bundle.program,
-                    &mut swc_ecma_transforms_base::resolver(
-                        unresolved_mark,
-                        top_level_mark,
-                        false,
-                    ),
+                    &mut swc_ecma_transforms_base::resolver(unresolved_mark, top_level_mark, false),
                 );
                 bundle.program = swc_ecma_minifier::optimize(
                     bundle.program.clone(),
@@ -156,17 +152,13 @@ pub fn minify_job(job: &Job) -> Result<(Vec<(String, String)>, Stats), Error> {
                     None,
                     None,
                     &swc_ecma_minifier::option::MinifyOptions {
-                        compress: Some(
-                            swc_ecma_minifier::option::CompressOptions {
-                                ..Default::default()
-                            },
-                        ),
-                        mangle: Some(
-                            swc_ecma_minifier::option::MangleOptions {
-                                top_level: Some(true),
-                                ..Default::default()
-                            },
-                        ),
+                        compress: Some(swc_ecma_minifier::option::CompressOptions {
+                            ..Default::default()
+                        }),
+                        mangle: Some(swc_ecma_minifier::option::MangleOptions {
+                            top_level: Some(true),
+                            ..Default::default()
+                        }),
                         ..Default::default()
                     },
                     &swc_ecma_minifier::option::ExtraOptions {
