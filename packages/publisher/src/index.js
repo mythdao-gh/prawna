@@ -1,0 +1,150 @@
+// The on-chain publisher (PLAN.md R-3/R-4): turns loader chunks into
+// gateway publish transactions, and reports deploy/update cost in dollars
+// against the R-8 targets (under $1 deploy, under $0.20 update on Base).
+//
+// Pricing (decision D-5): ETH/USD is snapshotted once at project start
+// (recorded in PROGRESS.md); gas is priced at the pinned fork block's base
+// fee, with a warning when the live fee deviates.
+
+import { ethers } from "ethers";
+
+/// ETH/USD snapshot, frozen 2026-12-01 (Coinbase spot). See PROGRESS.md.
+export const ETH_USD = 1661.425;
+
+/// Max piece payload under the 24KB contract code limit (24576 - STOP byte
+/// - safety margin).
+export const MAX_PIECE_BYTES = 23552;
+
+const GATEWAY_ABI = [
+  "function publish(bytes32 salt, bytes data) returns (address)",
+  "function fetch(bytes32 id) view returns (bytes)",
+  "function owner() view returns (address)",
+];
+
+/// The on-chain identifier scheme: loader chunk ids (fnv1a-64 hex, 64 bits)
+/// are zero-padded into bytes32; piece salts are keccak256(id ++ index),
+/// matching PrawnaGateway._pieceOf.
+export function chunkIdToBytes32(id) {
+  const hex = id.startsWith("m") ? id.slice(1) : id;
+  return "0x" + hex.padStart(64, "0");
+}
+
+export function pieceSalt(chunkIdBytes32, index) {
+  return ethers.keccak256(
+    ethers.concat([chunkIdBytes32, ethers.zeroPadValue(ethers.toBeHex(index), 32)])
+  );
+}
+
+/// Split a chunk's bytes into pieces (a chunk may exceed the code limit).
+export function splitPieces(data) {
+  const pieces = [];
+  for (let i = 0; i < data.length; i += MAX_PIECE_BYTES) {
+    pieces.push(data.subarray(i, i + MAX_PIECE_BYTES));
+  }
+  return pieces;
+}
+
+/**
+ * Publish every chunk in `chunks` (a { id: source } map from the loader's
+ * assemble) that is not already on-chain. Returns a publish manifest and a
+ * gas report.
+ *
+ * @param {Record<string, string>} chunks
+ * @param {string} gatewayAddress
+ * @param {ethers.Signer} signer
+ * @param {{ baseFeeGwei?: number }} opts — pinned base fee; live fee is read
+ *   from the provider and a deviation warning is included in the report.
+ */
+export async function publishChunks(chunks, gatewayAddress, signer, opts = {}) {
+  const gateway = new ethers.Contract(gatewayAddress, GATEWAY_ABI, signer);
+  const provider = signer.provider;
+  const manifest = {}; // chunkId -> [piece addresses]
+  let totalGas = 0n;
+  let updateGas = 0n; // only chunks that were not already on-chain
+  let deployedBytes = 0;
+
+  const feeData = await provider.getFeeData();
+  const liveBaseFee = feeData.gasPrice ?? feeData.maxFeePerGas ?? 0n;
+  const pinnedBaseFee = opts.baseFeeGwei
+    ? BigInt(Math.round(opts.baseFeeGwei * 1e9))
+    : liveBaseFee;
+
+  for (const [id, source] of Object.entries(chunks)) {
+    const data = new TextEncoder().encode(source);
+    const id32 = chunkIdToBytes32(id);
+
+    // skip chunks already fully published (update = changed chunks only)
+    let already = false;
+    try {
+      const existing = await gateway.fetch(id32);
+      if (ethers.getBytes(existing).length === data.length) already = true;
+    } catch {
+      /* unknown chunk */
+    }
+
+    const pieces = splitPieces(data);
+    const addresses = [];
+    let chunkGas = 0n;
+    for (let i = 0; i < pieces.length; i++) {
+      const salt = pieceSalt(id32, i);
+      if (already) {
+        addresses.push(await gateway.pieces?.(salt).catch(() => null));
+        continue;
+      }
+      const tx = await gateway.publish(salt, pieces[i]);
+      const receipt = await tx.wait();
+      chunkGas += receipt.gasUsed;
+      addresses.push(receipt.contractAddress ?? null);
+    }
+    manifest[id] = { pieces: pieces.length, addresses, gas: chunkGas.toString() };
+    totalGas += chunkGas;
+    if (!already) {
+      updateGas += chunkGas;
+      deployedBytes += data.length;
+    }
+  }
+
+  const usd = (gas) => (Number(gas) * Number(pinnedBaseFee) * ETH_USD) / 1e18;
+  const feeDeviation =
+    liveBaseFee > 0n && pinnedBaseFee > 0n
+      ? Math.abs(Number(liveBaseFee - pinnedBaseFee)) / Number(pinnedBaseFee)
+      : 0;
+
+  const report = {
+    deployGas: totalGas.toString(),
+    deployUsd: usd(totalGas),
+    updateGas: updateGas.toString(),
+    updateUsd: usd(updateGas),
+    deployedBytes,
+    pinnedBaseFeeGwei: Number(pinnedBaseFee) / 1e9,
+    liveBaseFeeGwei: Number(liveBaseFee) / 1e9,
+    feeDeviation,
+    feeWarning:
+      feeDeviation > 0.5
+        ? `live base fee deviates ${(feeDeviation * 100).toFixed(0)}% from pinned`
+        : null,
+    // R-8 targets
+    targets: { deployUsd: 1.0, updateUsd: 0.2 },
+    meetsTargets: usd(totalGas) <= 1.0 && usd(updateGas) <= 0.2,
+  };
+  return { manifest, report };
+}
+
+/**
+ * The chain provider for the loader: fetches chunks from the gateway via
+ * eth_call (EIP-1193). `eth` is any EIP-1193 provider.
+ */
+export function chainProvider(gatewayAddress, eth) {
+  const iface = new ethers.Interface(GATEWAY_ABI);
+  return {
+    async fetch(id) {
+      const data = iface.encodeFunctionData("fetch", [chunkIdToBytes32(id)]);
+      const result = await eth.request({
+        method: "eth_call",
+        params: [{ to: gatewayAddress, data }, "latest"],
+      });
+      const [bytes] = iface.decodeFunctionResult("fetch", result);
+      return new TextDecoder().decode(ethers.getBytes(bytes));
+    },
+  };
+}

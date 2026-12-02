@@ -3,15 +3,16 @@
 Living document. Append entries at the top of each section as work lands;
 `PLAN.md` holds the approved design and is not edited for status.
 
-Current phase: Phase 3 — The loader runs a graph off-chain (proof landed;
-see below, pending your sign-off before moving to Phase 4).
+Current phase: Phase 4 — The Gateway serves a chunk on a Base fork (proof
+landed, BUT R-8 gas targets MISS at fixture scale — see the Phase 4 proof
+and the open architecture question below before moving to Phase 5).
 
 ## Cost basis (decision D-5)
 
-- ETH/USD snapshot: not yet recorded. Record price, source, and timestamp here
-  at project start (first publish test), then freeze it.
-- Base base fee: priced at the Anvil fork's pinned block; fork block number not
-  yet pinned.
+- ETH/USD snapshot: **$1661.425** (Coinbase spot, 2026-12-01, project start of
+  Phase 4). Frozen per decision D-5.
+- Base base fee: priced at the Anvil fork's pinned block; pinned at the first
+  fork test run (see Phase 4 proof).
 
 ## Phase status
 
@@ -20,7 +21,7 @@ see below, pending your sign-off before moving to Phase 4).
 | 1 Compression economics are real | proof landed | see below |
 | 2 The minifier shrinks the graph | proof landed | see below |
 | 3 The loader runs a graph off-chain | proof landed | see below |
-| 4 The Gateway serves a chunk on a Base fork | not started | — |
+| 4 The Gateway serves a chunk on a Base fork | proof landed, targets MISS | see below |
 | 5 One command from app to chain | not started | — |
 | 6 It holds at scale | not started | — |
 
@@ -97,6 +98,55 @@ Unsupported subset (documented, fenced for this phase): cyclic imports
 assignment of an exported binding inside a larger expression. Each fails
 loudly (build error), never silently mis-transformed.
 
+## Phase 4 proof (2026-12-01)
+
+`contracts/` (PrawnaGateway + PrawnaProxy + ChunkLib, hand-rolled UUPS, no
+external deps) and `packages/publisher` (ethers v6 publish + gas report +
+EIP-1193 chain provider) landed. 10 Foundry tests pass; the Anvil Base-fork
+test (`pnpm test:fork`) deploys logic+proxy, publishes 122 chunks, and reads
+the entry chunk back through the EIP-1193 chain provider.
+
+Fork measurement (Base block 65300630, base fee 1.005 gwei, ETH/USD
+snapshot $1661.425):
+
+| Payload | on-chain bytes | deploy gas | deploy USD |
+|---|---|---|---|
+| raw loader chunks (230 KB) | 230472 | 61336503 | $102.42 |
+| prawna-min + Roadroller (1.19 MB bundle) | 13392 | 2798928 | $4.67 |
+| the same, gzip-as-code | 9479 | (est) | $3.31 |
+| prawna-min alone, gzip-as-code | 28088 | (est) | $9.80 |
+
+Measured piece deploy cost: **209 gas/byte** (~5M gas per 23.5KB piece).
+Acceptance status: publish/serve byte-exact ✓, owner-gate + upgrade +
+transfer ✓, gas model feeds R-8 ✓. But **R-8 targets MISS**: $1 deploy /
+$0.20 update only hold for on-chain payloads under ~1.3 KB (deploy) and
+~0.3 KB (update) as contract code.
+
+## Open architecture question — gateway as pointer vs full store
+
+Raised 2026-12-01, needs your decision before Phase 5. The plan's R-8
+targets assume the full app lives on-chain as code, which is uneconomical
+past a few KB. Options:
+
+1. **Pointer architecture**: the gateway stores a minimal bootstrap chunk
+   plus a content root (Merkle root or a rolling keccak of chunk ids) as
+   the on-chain anchor; the payload lives on IPFS/a DA layer and the
+   bootstrap fetches+verifies it. Deploy/update cost collapses to the
+   anchor (~a few hundred bytes → cents). This is the only option that
+   meets $1/$0.20 at single-digit-MB app sizes, and matches the plan's own
+   IPFS mode.
+2. **Keep full-on-chain, accept the cost curve**: targets only achievable
+   for the bootstrap/loader and small apps; document the per-KB price and
+   support mainnet/L2 selection later. Retains the pure "app IS on-chain"
+   property at high cost.
+3. **DA layer (EIP-4844 blobs)**: far cheaper per byte than code, but blobs
+   are ephemeral (~18 days), so the app would not be permanently servable
+   without a persistence layer on top — same shape as option 1.
+
+Recommendation: option 1 (gateway = anchor + bootstrap, payload on IPFS),
+keeping the code-chunk path for the bootstrap and small chunks. Awaiting
+your call.
+
 ## Future work — Phase 1 optimization tuning
 
 Leads recorded 2026-12-01 so they are not lost. None are started. Revisit
@@ -137,6 +187,19 @@ list in the order shown.
 
 ## Gotchas found
 
+- 2026-12-01 (Phase 4): a contract CONSTRUCTOR runs in the logic contract's
+  context, so a proxied gateway has `owner` unset in proxy storage — proxies
+  must be initialized via an `initialize()` delegatecall, never rely on the
+  constructor. Caught by `test_upgradeViaProxy` reverting `NotOwner`.
+- 2026-12-01 (Phase 4): UUPS `upgradeTo` must DELEGATECALL
+  `authorizeUpgrade` (a `.call` makes msg.sender the proxy, so the owner
+  check always fails). Caught by `test_upgradeViaProxy`.
+- 2026-12-01 (Phase 4): contract-code storage costs 200 gas/byte on deploy
+  (EIP-170 deposit) — measured 209 gas/byte all-in. This dominates every
+  on-chain cost figure; see the open architecture question above.
+- 2026-12-01 (Phase 4): `ethers.concat` takes an array; passing a spread of
+  the loader's `assemble()` result (an object with `chunks`/`entry`/
+  `signatures`) instead of `.chunks` silently produced a chunk id "chunks".
 - 2026-12-01 (Phase 3): `__reexportAll` copying a descriptor captures the
   exporter's getter closure; if the exporter's `__export` redefines the
   property on reassignment, the copied getter goes stale (live bindings
@@ -222,6 +285,14 @@ list in the order shown.
 - 2026-12-01: `PLAN.md` drafted, reviewed, and approved with decisions D-1
   (versioned wire format), D-2 (names stand), D-3 (Safe web client fixture),
   D-4 (UUPS), D-5 (ETH/USD snapshot + pinned base fee). `PROGRESS.md` opened.
+- 2026-12-01: Phase 4 implemented. `contracts/` (PrawnaGateway with
+  UUPS-upgradeable owner-gated publish/fetch/EIP-5219 request, PrawnaProxy
+  minimal ERC-1967, ChunkLib SSTORE2-style code chunks, hand-rolled, no
+  forge-std or OpenZeppelin per compartment rule) and `packages/publisher`
+  (ethers v6). ETH/USD snapshot $1661.425 recorded (decision D-5). 10
+  Foundry tests pass; Anvil Base-fork test publishes and reads back real
+  loader chunks with a dollar gas report. R-8 targets MISS — see the open
+  architecture question.
 - 2026-12-01: Phase 3 implemented. `packages/loader` (pure ESM JS, no
   deps): `src/transform.js` (module analysis + register-call transform),
   `src/runtime.js` (two-phase loader + memory provider + bootstrap), and

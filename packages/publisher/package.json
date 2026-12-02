@@ -1,0 +1,11 @@
+{
+  "name": "@prawna/publisher",
+  "version": "0.0.1",
+  "description": "Publish loader chunks to the on-chain gateway, with gas estimation against the R-8 targets",
+  "type": "module",
+  "main": "src/index.js",
+  "license": "MIT",
+  "dependencies": {
+    "ethers": "^6.13.0"
+  }
+}

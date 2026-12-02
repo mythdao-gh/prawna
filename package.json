@@ -1,0 +1,13 @@
+{
+  "name": "prawna",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "npm run test --workspaces --if-present",
+    "test:fork": "node packages/e2e/fork-test.mjs"
+  }
+}
