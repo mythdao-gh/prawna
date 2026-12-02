@@ -231,7 +231,10 @@ mod tests {
     fn approx_two_sig_digits() {
         assert_eq!(approximate_with_two_sig_digits(0), (0, 0, 0));
         assert_eq!(approximate_with_two_sig_digits(12345678), (13, 6, 13000000));
-        assert_eq!(approximate_with_two_sig_digits(60_000_000), (6, 7, 60000000));
+        assert_eq!(
+            approximate_with_two_sig_digits(60_000_000),
+            (6, 7, 60000000)
+        );
     }
 
     #[test]

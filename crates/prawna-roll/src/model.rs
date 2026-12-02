@@ -70,8 +70,8 @@ impl DirectContextModel {
     }
 
     fn context_of(&self, context: u32) -> usize {
-        ((context.wrapping_add(self.sparse_context as u32) + self.bit_context)
-            & self.context_mask) as usize
+        ((context.wrapping_add(self.sparse_context as u32) + self.bit_context) & self.context_mask)
+            as usize
     }
 
     fn sparse_flush(&mut self, current_byte: u8) {
@@ -106,9 +106,11 @@ impl BitModel for DirectContextModel {
         // per the proof in the upstream source. JS numbers coerce through
         // float64 with truncation, so replicate that instead of panicking on
         // a debug-build u32 underflow when actual=0 and P is large.
-        let delta_wide: i64 = (actual_bit << self.precision) as i64 - self.predictions[context] as i64;
+        let delta_wide: i64 =
+            (actual_bit << self.precision) as i64 - self.predictions[context] as i64;
         let delta: i32 = (delta_wide as i32).wrapping_shl(29 - self.precision);
-        let adjustment = (delta as f64 / (self.counts[context] as f64 + self.model_base_count)) as i32
+        let adjustment = (delta as f64 / (self.counts[context] as f64 + self.model_base_count))
+            as i32
             >> (29 - self.precision);
         self.predictions[context] = self.predictions[context].wrapping_add(adjustment as u32);
 
@@ -187,8 +189,7 @@ impl BitModel for LogisticMixModel {
 
         // since CM is the last model and predictions are not stored,
         // we can just compute the external probability directly
-        let mixed_prob =
-            ((2u64 << self.precision) - 1) as f64 / (1.0 + (-total).exp());
+        let mixed_prob = ((2u64 << self.precision) - 1) as f64 / (1.0 + (-total).exp());
         let mixed_int = (mixed_prob as u32) | 1;
         self.mixed_prob = mixed_int as f64;
 
@@ -244,12 +245,20 @@ impl DefaultModel {
 
 impl BitModel for DefaultModel {
     fn predict(&mut self, context: u32) -> u32 {
-        let context = if self.quote > 0 { context + 129 } else { context };
+        let context = if self.quote > 0 {
+            context + 129
+        } else {
+            context
+        };
         self.inner.predict(context)
     }
 
     fn update(&mut self, actual_bit: u32, context: u32) {
-        let context = if self.quote > 0 { context + 129 } else { context };
+        let context = if self.quote > 0 {
+            context + 129
+        } else {
+            context
+        };
         self.inner.update(actual_bit, context);
     }
 
@@ -325,9 +334,7 @@ pub fn compress_with_default_model(
         Some(
             byte_probs
                 .iter()
-                .map(|&prob| {
-                    (opts.precision + 1) as f64 * opts.in_bits as f64 - prob.log2()
-                })
+                .map(|&prob| (opts.precision + 1) as f64 * opts.in_bits as f64 - prob.log2())
                 .collect(),
         )
     } else {
@@ -376,8 +383,8 @@ pub fn decompress_with_default_model(
 
 /// Compute the effective context_bits from the memory budget.
 pub fn context_bits_from_max_memory(opts: &ModelOptions, max_memory_mb: u64) -> u32 {
-    let bytes_per_context =
-        prediction_bytes_per_context(opts.precision) + count_bytes_per_context(opts.model_max_count);
+    let bytes_per_context = prediction_bytes_per_context(opts.precision)
+        + count_bytes_per_context(opts.model_max_count);
     let mut context_bits = floor_log2_u64(
         max_memory_mb * 1048576,
         opts.sparse_selectors.len() as u64 * bytes_per_context,
@@ -459,10 +466,11 @@ mod tests {
     #[test]
     fn round_trip_ascii() {
         let opts = test_opts();
-        let input: Vec<u8> = b"hello hello hello world, the quick brown fox jumps over the lazy dog. hello hello!"
-            .iter()
-            .copied()
-            .collect();
+        let input: Vec<u8> =
+            b"hello hello hello world, the quick brown fox jumps over the lazy dog. hello hello!"
+                .iter()
+                .copied()
+                .collect();
         let result = compress_with_default_model(&input, &opts, false);
         assert!(result.output.buf.len() < input.len());
         let back = decompress_with_default_model(&result.output, input.len(), &opts);

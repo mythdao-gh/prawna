@@ -42,7 +42,12 @@ pub struct Packer {
 
 impl Packer {
     /// This version supports exactly one JS or text input, like upstream 2.1.
-    pub fn new(data: String, input_type: InputType, input_action: InputAction, mut options: PackOptions) -> Self {
+    pub fn new(
+        data: String,
+        input_type: InputType,
+        input_action: InputAction,
+        mut options: PackOptions,
+    ) -> Self {
         match (input_type, input_action) {
             (InputType::Js, InputAction::Eval)
             | (InputType::Js, InputAction::Return)
@@ -94,18 +99,14 @@ impl Packer {
             sparse_selectors: self.options.sparse_selectors.clone(),
             model_quotes: false,
         };
-        let context_bits = self
-            .options
-            .context_bits
-            .unwrap_or_else(|| {
-                crate::model::context_bits_from_max_memory(&model_opts, self.options.max_memory_mb)
-            });
+        let context_bits = self.options.context_bits.unwrap_or_else(|| {
+            crate::model::context_bits_from_max_memory(&model_opts, self.options.max_memory_mb)
+        });
         let (_, _, num_contexts) = crate::ans::approximate_with_two_sig_digits(
             (self.options.sparse_selectors.len() as u64) << context_bits,
         );
-        let bytes_per_context =
-            crate::model::prediction_bytes_per_context(self.options.precision)
-                + crate::model::count_bytes_per_context(self.options.model_max_count);
+        let bytes_per_context = crate::model::prediction_bytes_per_context(self.options.precision)
+            + crate::model::count_bytes_per_context(self.options.model_max_count);
         num_contexts as f64 * bytes_per_context as f64 / 1048576.0
     }
 
@@ -268,10 +269,9 @@ fn optimize_flat(
                             opts.num_abbreviations,
                         ),
                     ),
-                    InputType::Text => (
-                        prepare_text(&[data.to_string()]),
-                        prepare_js(&[], false, 0),
-                    ),
+                    InputType::Text => {
+                        (prepare_text(&[data.to_string()]), prepare_js(&[], false, 0))
+                    }
                 })
             })
             .clone()
@@ -284,7 +284,10 @@ fn optimize_flat(
         packed.estimate_length()
     };
 
-    let eval_pass = |pass: &str, points: Vec<SearchPoint>, progress: &mut dyn FnMut(SearchProgress)| -> Vec<(usize, SearchPoint)> {
+    let eval_pass = |pass: &str,
+                     points: Vec<SearchPoint>,
+                     progress: &mut dyn FnMut(SearchProgress)|
+     -> Vec<(usize, SearchPoint)> {
         let sizes: Vec<usize> = points.par_iter().map(&calculate_size).collect();
         let mut best_so_far = usize::MAX;
         points
@@ -535,7 +538,9 @@ fn exp_search_range(lo: u64, hi: u64) -> Vec<u64> {
     let hi_f = (hi as f64).ln();
     let steps = 12;
     for i in 0..=steps {
-        let v = (lo_f + (hi_f - lo_f) * i as f64 / steps as f64).exp().round() as u64;
+        let v = (lo_f + (hi_f - lo_f) * i as f64 / steps as f64)
+            .exp()
+            .round() as u64;
         if v >= lo && v <= hi {
             out.push(v);
         }

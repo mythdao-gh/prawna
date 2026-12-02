@@ -10,6 +10,13 @@ upstream in the future (see `PLAN.md`, decision D-1).
 (<https://github.com/lydell/js-tokens>), Copyright 2014–2020 Simon Lydell,
 licensed under the MIT License.
 
+`crates/prawna-min` derives from **pobf** (property-first JS obfuscator),
+ported from the author's own `portal-hot` checkout
+(`~/gx/Code-local/portal-hot/pobf`) as the minification variant described
+in `PLAN.md` R-2: the obfuscation-only tiers (VM/WASM lowering, lexicon
+shuffling, random Symbols) are deliberately not ported; bundle-scoped
+properties become deterministic short names instead.
+
 MIT License text:
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy

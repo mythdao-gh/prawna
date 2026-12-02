@@ -144,9 +144,9 @@ pub fn prepare_js(inputs: &[String], model_quotes: bool, num_abbreviations: usiz
             // identifiers in addition to string literals can be escaped in JS;
             // those characters can't appear anywhere else, so this doesn't
             // alter validity
-            if v.chars().any(|c| {
-                !(c == '\n' || ('\u{20}'..='\u{7f}').contains(&c))
-            }) {
+            if v.chars()
+                .any(|c| !(c == '\n' || ('\u{20}'..='\u{7f}').contains(&c)))
+            {
                 let mut escaped = String::new();
                 for c in v.chars() {
                     if c == '\n' || ('\u{20}'..='\u{7f}').contains(&c) {
@@ -224,7 +224,10 @@ pub fn prepare_js(inputs: &[String], model_quotes: bool, num_abbreviations: usiz
                 let need = {
                     let first = token.value.chars().next().unwrap_or('\0');
                     (prev.ty == TokenType::IdentifierName
-                        && (first.is_alphanumeric() || first == '_' || first == '$' || first == '\\'))
+                        && (first.is_alphanumeric()
+                            || first == '_'
+                            || first == '$'
+                            || first == '\\'))
                         || {
                             let pair = format!("{} {}", prev.value, token.value);
                             pair.starts_with("/ /")

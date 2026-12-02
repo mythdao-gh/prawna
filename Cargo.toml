@@ -3,11 +3,13 @@ resolver = "2"
 members = [
     "crates/prawna-roll",
     "crates/prawna-roll-cli",
+    "crates/prawna-min",
+    "crates/prawna-min-cli",
 ]
 
 [workspace.package]
 version = "0.0.1"
-edition = "2021"
+edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]

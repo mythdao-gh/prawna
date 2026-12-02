@@ -149,8 +149,23 @@ impl<'a> Scanner<'a> {
         let last = t.chars().last().unwrap_or('\0');
         matches!(
             last,
-            '{' | '}' | '(' | '[' | ',' | ';' | '<' | '>' | '=' | '*' | '%' | '&' | '|' | '^'
-                | '!' | '~' | '?' | ':'
+            '{' | '}'
+                | '('
+                | '['
+                | ','
+                | ';'
+                | '<'
+                | '>'
+                | '='
+                | '*'
+                | '%'
+                | '&'
+                | '|'
+                | '^'
+                | '!'
+                | '~'
+                | '?'
+                | ':'
         )
     }
 
@@ -175,8 +190,19 @@ impl<'a> Scanner<'a> {
     fn keyword_with_expression_after(t: &str) -> bool {
         matches!(
             t,
-            "await" | "case" | "default" | "delete" | "do" | "else" | "instanceof" | "new"
-                | "return" | "throw" | "typeof" | "void" | "yield"
+            "await"
+                | "case"
+                | "default"
+                | "delete"
+                | "do"
+                | "else"
+                | "instanceof"
+                | "new"
+                | "return"
+                | "throw"
+                | "typeof"
+                | "void"
+                | "yield"
         )
     }
 
@@ -266,10 +292,7 @@ impl<'a> Scanner<'a> {
 
         // -- | ++
         if (c0 == b'-' as u32 && c1 == b'-' as u32) || (c0 == b'+' as u32 && c1 == b'+' as u32) {
-            return Some((
-                start + 2,
-                if c0 == b'-' as u32 { "--" } else { "++" },
-            ));
+            return Some((start + 2, if c0 == b'-' as u32 { "--" } else { "++" }));
         }
         // =>
         if c0 == b'=' as u32 && c1 == b'>' as u32 {
@@ -296,7 +319,9 @@ impl<'a> Scanner<'a> {
             return Some((start + 4, ">>>="));
         }
         // 3-char: **= &&= ||= ??= <<= >>= >>> === !==
-        let three = ["**=", "&&=", "||=", "??=", "<<=", ">>=", ">>>", "===", "!=="];
+        let three = [
+            "**=", "&&=", "||=", "??=", "<<=", ">>=", ">>>", "===", "!==",
+        ];
         for t in three {
             if s3 == t {
                 return Some((start + 3, t));
@@ -493,7 +518,8 @@ impl<'a> Scanner<'a> {
         let mut saw_int_digits = false;
         if is_digit(c0) {
             // integer part with separators (lenient: upstream alternation)
-            while is_digit(u(j - start)) || (u(j - start) == b'_' as u32 && is_digit(u(j - start + 1)))
+            while is_digit(u(j - start))
+                || (u(j - start) == b'_' as u32 && is_digit(u(j - start + 1)))
             {
                 j += 1;
                 saw_int_digits = true;
@@ -503,7 +529,8 @@ impl<'a> Scanner<'a> {
         if u(j - start) == b'.' as u32 {
             let mut k = j + 1;
             let mut frac_digits = false;
-            while is_digit(u(k - start)) || (u(k - start) == b'_' as u32 && is_digit(u(k - start + 1)))
+            while is_digit(u(k - start))
+                || (u(k - start) == b'_' as u32 && is_digit(u(k - start + 1)))
             {
                 k += 1;
                 frac_digits = true;
@@ -517,7 +544,8 @@ impl<'a> Scanner<'a> {
         if !saw_int_digits && !saw_frac {
             if u(0) == b'.' as u32 && is_digit(u(1)) {
                 let mut k = start + 1;
-                while is_digit(u(k - start)) || (u(k - start) == b'_' as u32 && is_digit(u(k - start + 1)))
+                while is_digit(u(k - start))
+                    || (u(k - start) == b'_' as u32 && is_digit(u(k - start + 1)))
                 {
                     k += 1;
                 }
@@ -593,7 +621,13 @@ impl<'a> Scanner<'a> {
                 || (cp == 0x20)
                 || (cp > 0x7F
                     && char::from_u32(cp)
-                        .map(|c| c.is_whitespace() && cp != 0x0A && cp != 0x0D && cp != 0x2028 && cp != 0x2029)
+                        .map(|c| {
+                            c.is_whitespace()
+                                && cp != 0x0A
+                                && cp != 0x0D
+                                && cp != 0x2028
+                                && cp != 0x2029
+                        })
                         .unwrap_or(false));
             if !ws {
                 break;
@@ -691,8 +725,7 @@ impl<'a> Scanner<'a> {
                         self.postfix_inc_dec = false;
                         if Self::keyword_with_no_line_terminator_after(&self.last_significant_token)
                         {
-                            self.last_significant_token =
-                                TOK_NO_LINE_TERMINATOR_HERE.to_string();
+                            self.last_significant_token = TOK_NO_LINE_TERMINATOR_HERE.to_string();
                         }
                     }
                     return Some(Token {
@@ -813,10 +846,10 @@ impl<'a> Scanner<'a> {
                     match value.as_str() {
                         "for" | "if" | "while" | "with"
                             if self.last_significant_token != "."
-                                && self.last_significant_token != "?."
-                            => {
-                                next_last = TOK_NON_EXPRESSION_PAREN_KEYWORD.to_string();
-                            }
+                                && self.last_significant_token != "?." =>
+                        {
+                            next_last = TOK_NON_EXPRESSION_PAREN_KEYWORD.to_string();
+                        }
                         _ => {}
                     }
                     self.pos = end;
@@ -861,8 +894,7 @@ impl<'a> Scanner<'a> {
                         let value = self.slice(start, end);
                         self.pos = end;
                         if kind == 1 {
-                            self.last_significant_token =
-                                TOK_INTERPOLATION_IN_TEMPLATE.to_string();
+                            self.last_significant_token = TOK_INTERPOLATION_IN_TEMPLATE.to_string();
                             self.stack.push(Mode {
                                 tag: TAG_INTERPOLATION_IN_TEMPLATE,
                                 nesting: self.braces.len(),

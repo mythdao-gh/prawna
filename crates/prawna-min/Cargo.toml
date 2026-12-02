@@ -1,0 +1,20 @@
+[package]
+name = "prawna-min"
+description = "Aggressive JS minifier: property shrinking/Symbol/privatizing plus hoisting and dedup passes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+swc_atoms = "8.0.0"
+swc_common = "16.0.0"
+swc_ecma_ast = "17.0.0"
+swc_ecma_parser = "26.0.0"
+swc_ecma_codegen = "19"
+swc_ecma_visit = "17.0.0"
+swc_ecma_utils = "23.0.0"
+swc_ecma_transforms_base = "29.0.0"
+swc_ecma_minifier = "35.0.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"

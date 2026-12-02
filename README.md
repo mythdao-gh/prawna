@@ -9,6 +9,10 @@ for implementation state.
 - `prawna-roll` — a Rust port of Roadroller (context-mixing JS compressor),
   with a versioned wire format and a multithreaded parameter search.
 - `prawna-roll-cli` — command line interface and benchmark harness.
+- `prawna-min` — aggressive JS minifier: property shrinking / `#private` /
+  short names (pobf machinery as a minification variant), function-body
+  dedup, and hoisting passes, composed with SWC compress+mangle.
+- `prawna-min-cli` — command line interface.
 
 ## Requirements
 

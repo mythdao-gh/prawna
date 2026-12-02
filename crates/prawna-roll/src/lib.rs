@@ -15,4 +15,6 @@ pub mod tokens;
 
 pub use do_pack::{PackOptions, Packed, FORMAT_VERSION};
 pub use model::ModelOptions;
-pub use packer::{optimize, InputAction, InputType, OptimizeResult, Packer, SearchPoint, SearchProgress};
+pub use packer::{
+    optimize, InputAction, InputType, OptimizeResult, Packer, SearchPoint, SearchProgress,
+};

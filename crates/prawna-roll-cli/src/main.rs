@@ -2,9 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
-use prawna_roll::{
-    optimize, InputAction, InputType, PackOptions, Packer, SearchProgress,
-};
+use prawna_roll::{optimize, InputAction, InputType, PackOptions, Packer, SearchProgress};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -175,10 +173,7 @@ fn main() -> Result<()> {
         move |p: SearchProgress| {
             let n = eval_count.fetch_add(1, Ordering::Relaxed) + 1;
             if !quiet && n.is_multiple_of(50) {
-                eprint!(
-                    "\r\x1b[K[{}] evaluated {}, best {}",
-                    p.pass, n, p.best_size
-                );
+                eprint!("\r\x1b[K[{}] evaluated {}, best {}", p.pass, n, p.best_size);
                 let _ = std::io::stderr().flush();
             }
         }

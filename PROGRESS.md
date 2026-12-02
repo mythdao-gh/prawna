@@ -3,8 +3,8 @@
 Living document. Append entries at the top of each section as work lands;
 `PLAN.md` holds the approved design and is not edited for status.
 
-Current phase: Phase 1 — Compression economics are real (proof landed;
-benchmark below, pending your sign-off before moving to Phase 2).
+Current phase: Phase 2 — The minifier shrinks the graph (proof landed;
+benchmark below, pending your sign-off before moving to Phase 3).
 
 ## Cost basis (decision D-5)
 
@@ -18,7 +18,7 @@ benchmark below, pending your sign-off before moving to Phase 2).
 | Phase | State | Proof |
 |---|---|---|
 | 1 Compression economics are real | proof landed | see below |
-| 2 The minifier shrinks the graph | not started | — |
+| 2 The minifier shrinks the graph | proof landed | see below |
 | 3 The loader runs a graph off-chain | not started | — |
 | 4 The Gateway serves a chunk on a Base fork | not started | — |
 | 5 One command from app to chain | not started | — |
@@ -40,6 +40,36 @@ Speed 1.9×, ratio 1.1% smaller (noise-level, both within estimator variance).
 The speed win is modest at -O1 because the search is only ~30 evaluations and
 the model core dominates; the rayon-parallel search pays off more at -O2.
 Acceptance status: round trip ✓, speed ahead ✓, ratio at parity ✓.
+
+## Phase 2 proof (2026-12-01)
+
+`prawna-min` + `prawna-min-cli` landed: pobf's property machinery ported as
+a minification waterfall (Retain → `#private` → bundle ShortIdent → global
+short name), plus new passes: function-body dedup with forwarders, static
+property-read hoisting, and inferred-pure call hoisting, composed with
+`swc_ecma_minifier` (compress + top-level mangle). Behavioral identity is
+verified by running fixtures under Node before/after (8 tests + the bundle
+run below). Benchmark on the same 1.19 MB bundle as Phase 1:
+
+| Variant | Size | vs input |
+|---|---|---|
+| input | 1191038 B | 100% |
+| SWC minify alone | 655336 B | 55.0% |
+| prawna-min full | 535333 B | 44.9% |
+
+Delta over SWC minify alone: −18.3%. Acceptance: behavior identical ✓
+(Node-run fixtures), byte reduction vs SWC minify alone ✓, per-pass opt-out
+✓ (`--no properties,swc-minify,hoist-props,fn-dedup,pure-calls` and the
+`Passes` config; `opt_out_per_pass` test).
+
+Known gaps (future work): function dedup merges only *identical* bodies —
+the bind-thunk variant for bodies differing only in literals/closed-over
+values (PLAN.md R-2's "mostly-shared content") is not yet implemented and
+is the biggest lever for repeated-module fixtures (the benchmark bundle
+fires 0 merges because every module has a different constant). The real
+win of dedup is smaller than raw bytes once Roadroller runs on top (the CM
+compressor dedupes similar content itself); measure the composed pipeline
+in Phase 6.
 
 ## Future work — Phase 1 optimization tuning
 
@@ -81,6 +111,38 @@ list in the order shown.
 
 ## Gotchas found
 
+- 2026-12-01 (Phase 2): `swc_ecma_minifier::optimize` mangles WRONG unless
+  the input has been through `swc_ecma_transforms_base::resolver` with the
+  same `Mark`s passed in `ExtraOptions` — without it, distinct bindings
+  collapse (observed: duplicate arrow params `(n,n)`, a strict-mode syntax
+  error). Run resolver immediately before optimize, per bundle.
+- 2026-12-01 (Phase 2): pass order matters. SWC compress constant-inlines
+  variables into computed member expressions (`cfg[key]` →
+  `cfg["endpoint"]`); if the property waterfall runs first, the rename is
+  silently un-done (and broken: object keys stay renamed). Order is
+  SWC minify → hoisting passes → property waterfall.
+- 2026-12-01 (Phase 2): hoisting passes must rewrite uses BEFORE injecting
+  the const declarations, otherwise the replacer rewrites the inits into
+  self-references (`const _p0 = _p0`). Hit twice (pure calls, static props).
+- 2026-12-01 (Phase 2): TDZ — hoist consts must be inserted immediately
+  after their base object's declaration, not at the bundle preamble, and
+  top-level reads at or before the declaration are ineligible (reads inside
+  function bodies are fine: any call that works in the original runs after
+  the declaration).
+- 2026-12-01 (Phase 2): fn_dedup's safety visitor must visit the function
+  BODY, not the `Function` node — the visitor's own `visit_function`
+  override (stop at nested scopes) swallows the root call and every
+  function looks safe. Caught by the `no_this_capture_merge` test.
+- 2026-12-01 (Phase 2): single-bundle jobs should NOT use the bundle-scoped
+  hoist tier (pobf's Symbol equivalent): `obj[_s0_0]` is longer than `.a`
+  plus the consts cost — measured +31 KB on the 1.19 MB bundle. Bundle
+  scoping only matters with 2+ bundles; classify routes single-bundle jobs
+  to direct short names.
+- 2026-12-01 (Phase 2): external/host property names (DOM, fetch, FS APIs)
+  must stay on the RetainSet (the ported builtins list covers common ones);
+  apps with heavy host-surface usage need per-app retain lists or `$lit`.
+- 2026-12-01 (Phase 2): let-chains require edition 2024; workspace moved
+  from 2021 (pobf style).
 - 2026-12-01 (Phase 1): upstream Roadroller 2.1.0 is MIT licensed (verified in
   the npm tarball). Attribution lives in `NOTICE.md`; every ported source file
   carries a header comment. Watch item closed.
@@ -118,6 +180,14 @@ list in the order shown.
 - 2026-12-01: `PLAN.md` drafted, reviewed, and approved with decisions D-1
   (versioned wire format), D-2 (names stand), D-3 (Safe web client fixture),
   D-4 (UUPS), D-5 (ETH/USD snapshot + pinned base fee). `PROGRESS.md` opened.
+- 2026-12-01: Phase 2 implemented. `prawna-min` library + CLI: pobf
+  property machinery ported (collect/classify/rewrite/keys/builtins/parse,
+  minification variant — deterministic short names, no random Symbols, no
+  VM/WASM/lexicon obfuscation tiers), plus `fn_dedup` (identical top-level
+  function bodies → one body + `apply` forwarders), `hoist_static_props`
+  (TDZ-safe `K.prop` read hoisting), `hoist_pure_calls` (repeated pure
+  builtin calls → bundle-top consts), composed with SWC compress+mangle.
+  8 behavioral Node tests + 1 unit test pass; benchmark recorded above.
 - 2026-12-01: Phase 1 implemented. Roadroller 2.1.0 ported to Rust
   (`prawna-roll` library + `prawna-roll-cli`): rANS coder, context-mixing
   model, js-tokens tokenizer, JS preparation/abbreviation, decoder emission

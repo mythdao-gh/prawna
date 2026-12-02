@@ -341,7 +341,10 @@ pub fn do_pack(
                 options.precision - 1
             ),
         ),
-        ('κ', format!("new Uint{}Array({})", count_bits, context_size)),
+        (
+            'κ',
+            format!("new Uint{}Array({})", count_bits, context_size),
+        ),
     ];
     if !options.allow_free_vars {
         second_line_init.insert(0, ('ο', "[]".to_string()));
@@ -425,7 +428,10 @@ pub fn do_pack(
             .map(|bits| {
                 format!(
                     "[{}]",
-                    bits.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
+                    bits.iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",")
                 )
             })
             .collect();
@@ -524,7 +530,10 @@ pub fn do_pack(
         for (v, e) in &second_line_init {
             init_str.push_str(&format!("{}={};", v, e));
         }
-        second_line = format!("{}{}{}{}{}", init_str, second_line, prefix, output_var, suffix);
+        second_line = format!(
+            "{}{}{}{}{}",
+            init_str, second_line, prefix, output_var, suffix
+        );
     } else {
         first_line = format!("Function(\"[{}\"", first_line);
         let actual_rest: String = actual_names[1..].iter().collect();

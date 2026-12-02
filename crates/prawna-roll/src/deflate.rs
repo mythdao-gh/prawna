@@ -21,7 +21,11 @@ pub fn estimate_deflated_size(s: &str) -> usize {
         std::collections::HashMap::new();
     let match_len = |i: usize, j: usize| -> usize {
         let mut len = 0;
-        while len < 258 && i + len < bytes.len() && j + len < bytes.len() && bytes[i + len] == bytes[j + len] {
+        while len < 258
+            && i + len < bytes.len()
+            && j + len < bytes.len()
+            && bytes[i + len] == bytes[j + len]
+        {
             len += 1;
         }
         len
@@ -71,7 +75,11 @@ pub fn estimate_deflated_size(s: &str) -> usize {
         let mut dist = (i - best_off.unwrap()) as i32 - 1;
         let mut len_code = 0usize;
         while len_code < 28 {
-            let len_extra_bits = if len_code >= 4 { (len_code - 4) >> 2 } else { 0 };
+            let len_extra_bits = if len_code >= 4 {
+                (len_code - 4) >> 2
+            } else {
+                0
+            };
             len -= 1 << len_extra_bits;
             if len < 0 {
                 break;
@@ -80,7 +88,11 @@ pub fn estimate_deflated_size(s: &str) -> usize {
         }
         let mut dist_code = 0usize;
         while dist_code < 29 {
-            let dist_extra_bits = if dist_code >= 2 { (dist_code - 2) >> 1 } else { 0 };
+            let dist_extra_bits = if dist_code >= 2 {
+                (dist_code - 2) >> 1
+            } else {
+                0
+            };
             dist -= 1 << dist_extra_bits;
             if dist < 0 {
                 break;
@@ -124,9 +136,7 @@ pub fn estimate_deflated_size(s: &str) -> usize {
                     Tree::Node(a, b) => min_sym(a).min(min_sym(b)),
                 }
             }
-            forest.sort_by(|(a, na), (b, nb)| {
-                nb.cmp(na).then_with(|| min_sym(a).cmp(&min_sym(b)))
-            });
+            forest.sort_by(|(a, na), (b, nb)| nb.cmp(na).then_with(|| min_sym(a).cmp(&min_sym(b))));
             let (a, na) = forest.pop().unwrap();
             let (b, nb) = forest.pop().unwrap();
             forest.push((Tree::Node(Box::new(a), Box::new(b)), na + nb));
@@ -134,7 +144,13 @@ pub fn estimate_deflated_size(s: &str) -> usize {
 
         let mut lengths: Vec<u32> = vec![0; 288];
         let mut bits: u64 = 0;
-        fn recur(t: &Tree, len: u32, freqs: &std::collections::BTreeMap<u32, u64>, lengths: &mut Vec<u32>, bits: &mut u64) {
+        fn recur(
+            t: &Tree,
+            len: u32,
+            freqs: &std::collections::BTreeMap<u32, u64>,
+            lengths: &mut Vec<u32>,
+            bits: &mut u64,
+        ) {
             match t {
                 Tree::Node(a, b) => {
                     recur(a, len + 1, freqs, lengths, bits);
@@ -164,9 +180,14 @@ pub fn estimate_deflated_size(s: &str) -> usize {
         .iter()
         .chain(dist_lengths.iter())
         .copied()
-        .chain(std::iter::once(u32::MAX)) // sentinel flushes the last run
+        .chain(std::iter::once(u32::MAX))
+    // sentinel flushes the last run
     {
-        let len: i32 = if len_raw == u32::MAX { -1 } else { len_raw as i32 };
+        let len: i32 = if len_raw == u32::MAX {
+            -1
+        } else {
+            len_raw as i32
+        };
         if len == last_len {
             last_run += 1;
         } else {
@@ -195,7 +216,9 @@ pub fn estimate_deflated_size(s: &str) -> usize {
     }
     let (tree_bits, _) = build_huffman(&tree_codes);
 
-    const CLEN_ORDER: [u32; 19] = [4, 18, 16, 14, 12, 10, 8, 6, 5, 7, 9, 11, 13, 15, 17, 19, 1, 2, 3];
+    const CLEN_ORDER: [u32; 19] = [
+        4, 18, 16, 14, 12, 10, 8, 6, 5, 7, 9, 11, 13, 15, 17, 19, 1, 2, 3,
+    ];
     let max_tree_code = tree_codes.iter().copied().max().unwrap_or(0);
 
     let dynamic_huffman_bits: u64 = 17
@@ -206,22 +229,27 @@ pub fn estimate_deflated_size(s: &str) -> usize {
         + dist_bits
         + extra_bits;
     let fixed_huffman_bits: u64 = 3
-        + symbols.iter().map(|&code| {
-            if code < 144 {
-                8u64
-            } else if code < 256 {
-                9
-            } else if code < 280 {
-                7
-            } else {
-                8
-            }
-        }).sum::<u64>()
+        + symbols
+            .iter()
+            .map(|&code| {
+                if code < 144 {
+                    8u64
+                } else if code < 256 {
+                    9
+                } else if code < 280 {
+                    7
+                } else {
+                    8
+                }
+            })
+            .sum::<u64>()
         + 5 * distances.len() as u64
         + extra_bits;
     let uncompressed_bits: u64 = 40 + 8 * bytes.len() as u64;
 
-    let best_bits = dynamic_huffman_bits.min(fixed_huffman_bits).min(uncompressed_bits);
+    let best_bits = dynamic_huffman_bits
+        .min(fixed_huffman_bits)
+        .min(uncompressed_bits);
     ((best_bits + 7) >> 3) as usize
 }
 
