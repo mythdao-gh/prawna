@@ -41,6 +41,44 @@ The speed win is modest at -O1 because the search is only ~30 evaluations and
 the model core dominates; the rayon-parallel search pays off more at -O2.
 Acceptance status: round trip ✓, speed ahead ✓, ratio at parity ✓.
 
+## Future work — Phase 1 optimization tuning
+
+Leads recorded 2026-12-01 so they are not lost. None are started. Revisit
+only if Phase 6 misses its gas targets due to byte count, or if compression
+speed becomes the pipeline bottleneck; profile first, then pick from this
+list in the order shown.
+
+1. **Profile before tuning.** At -O1 the model core dominates; at -O2 the
+   balance between model, ANS encode, and DEFLATE estimation is unmeasured.
+   Get a flamegraph before touching any of the below.
+2. **Adaptive search.** Our -O2 is a fixed geometric/linear probe sweep;
+   upstream's is an adaptive ternary narrowing (~300 evaluations). Port the
+   narrowing as batched parallel rounds (evaluate 4 probe points per round
+   with rayon, narrow, repeat) for better optima on non-unimodal surfaces.
+3. **Model hot-loop specialization.** Upstream JIT-compiles a WASM runner per
+   `contextItemShift`. The Rust equivalent: monomorphize the predict/update
+   loop over (precision, count width) with const generics, SoA layout of
+   predictions+counts, and unchecked indexing where the proof in
+   `model.rs` already guarantees bounds.
+4. **Context-array pooling.** Upstream's `ResourcePool` reuses the ~150 MB
+   context arrays across search evaluations; we allocate and memset fresh
+   `Vec`s per evaluation. Pool them across evaluations if profiling shows
+   the memset matters at high context_bits.
+5. **Parallel annealing chains.** Selector annealing is sequential per
+   chain, but N chains at different seeds/temperatures can run in parallel
+   and merge best. Upstream also has an unused `taboo` map — taboo
+   diversification is untried on both sides.
+6. **Exact size scoring.** The DEFLATE estimator caps at 2583 chars and our
+   >2583 path sums window estimates (approximate). Swap in real DEFLATE
+   (`miniz_oxide`) or zopfli for exact scores at the cost of speed.
+7. **Ratio leads (wire format v2, free under D-1).** Lift
+   AUTO_SELECTOR_LIMIT past 512 with a different selector encoding; up to
+   64 sparse selectors; base-91 output alphabet instead of 6-bit;
+   embed context_bits in the payload to skip decoder-side recomputation;
+   use the model's existing `preset` support as a dictionary.
+8. **Continuous mode.** Upstream's `-OO` runs until interrupted and keeps
+   the best; trivial to add, useful for final releases.
+
 ## Gotchas found
 
 - 2026-12-01 (Phase 1): upstream Roadroller 2.1.0 is MIT licensed (verified in
