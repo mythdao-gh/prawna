@@ -147,6 +147,17 @@ Recommendation: option 1 (gateway = anchor + bootstrap, payload on IPFS),
 keeping the code-chunk path for the bootstrap and small chunks. Awaiting
 your call.
 
+## Optimization subplan (2026-12-01)
+
+`OPTIMIZATION.md` breaks down the response to the Phase 4 cost finding into
+five subplans with measured size/cost estimates: O-1 anchor+bootstrap
+on-chain with payload on IPFS (the change that meets R-8: deploy ~$0.35–0.70,
+update ~$0.05), O-2 user-supplied hash-committed chunks with a dynamic-import
+"please insert <filename>" flow, O-3 hand-rolled ABI encoding (−300–500 B of
+bootstrap), O-4 shared runtime across chunks (runtime embedded once, ~199 KB
+avoided duplication on the 122-chunk fixture), and O-5 distribution/pinning.
+Ordering and interaction with the Phase 1 ratio leads are in that file.
+
 ## Future work — Phase 1 optimization tuning
 
 Leads recorded 2026-12-01 so they are not lost. None are started. Revisit

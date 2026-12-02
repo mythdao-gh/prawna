@@ -20,6 +20,9 @@ for implementation state.
   module graph into content-addressed chunks loaded through a pluggable
   Helper (in-memory by default, chain provider in Phase 4).
 
+Design and status docs: [`PLAN.md`](PLAN.md), [`PROGRESS.md`](PROGRESS.md),
+[`OPTIMIZATION.md`](OPTIMIZATION.md) (on-chain cost subplans).
+
 ## Requirements
 
 - Rust (stable), Node.js (for the end-to-end decode tests), Foundry (later phases).
