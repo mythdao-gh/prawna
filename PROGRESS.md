@@ -177,6 +177,38 @@ bootstrap), O-4 shared runtime across chunks (runtime embedded once, ~199 KB
 avoided duplication on the 122-chunk fixture), and O-5 distribution/pinning.
 Ordering and interaction with the Phase 1 ratio leads are in that file.
 
+## Compression ratio findings (2026-12-02, working the Phase 1 leads)
+
+Measured after the lead work below. The user's target was ~3 KB from ~20 KB
+for minimal dApps. Results (Roadroller, this port, release build):
+
+| Input | Raw | -O1 | -O2 | gzip(-O2) |
+|---|---|---|---|---|
+| realistic ~18KB dApp (router+store+30 components) | 18102 B | **1725 B** | 1681 B | 1332 B |
+| 1.19 MB repeated-module bundle (min'd 535 KB) | 535333 B | 8938 B | 8494 B | 6566 B |
+
+**The ~3 KB target is met for minimal dApps** — an 18 KB realistic app lands
+at 1.7 KB, comfortably inside the ~2.9 KB deploy budget from OPTIMIZATION.md
+(O-1). The full 1 MB app lands at 8.5 KB ($2.96 deploy) — over the $1 target
+as a fully-on-chain bootstrap, which is exactly what O-1 (anchor + IPFS)
+exists to solve.
+
+Output anatomy at -O2 (8.5 KB): ~683 B fixed decoder + ~7.8 KB 6-bit-packed
+data (~5.9 KB compressed payload). The fixed decoder is the floor for small
+inputs; the 6-bit data alphabet (~75% efficiency) is the lever for large
+ones.
+
+Lead work done:
+- **Context-array pooling** (thread-local, generation-marked) — implemented;
+  removes the ~144 MB memset per optimizer evaluation.
+- **Parallel annealing chains** — tried and REVERTED: ~40x wall time for ~6%
+  smaller output on the fixture. Sequential annealing restored.
+- Net: -O2 on the 535 KB bundle went 382 s → 128.8 s, same 8494 B output.
+
+Leads not pursued (recorded in the future-work list below): base-91 output
+alphabet (wire format v2, ~8% data-line saving, real decoder complexity);
+adaptive ternary search; model monomorphization; exact DEFLATE scoring.
+
 ## Future work — Phase 1 optimization tuning
 
 Leads recorded 2026-12-01 so they are not lost. None are started. Revisit
@@ -186,7 +218,9 @@ list in the order shown.
 
 1. **Profile before tuning.** At -O1 the model core dominates; at -O2 the
    balance between model, ANS encode, and DEFLATE estimation is unmeasured.
-   Get a flamegraph before touching any of the below.
+   (2026-12-02: -O2 measured at 128.8 s for 535 KB; the model core and the
+   ~50-120 evaluations dominate, pooling removed the alloc overhead. A
+   flamegraph is still the right next step before more tuning.)
 2. **Adaptive search.** Our -O2 is a fixed geometric/linear probe sweep;
    upstream's is an adaptive ternary narrowing (~300 evaluations). Port the
    narrowing as batched parallel rounds (evaluate 4 probe points per round
@@ -196,14 +230,11 @@ list in the order shown.
    loop over (precision, count width) with const generics, SoA layout of
    predictions+counts, and unchecked indexing where the proof in
    `model.rs` already guarantees bounds.
-4. **Context-array pooling.** Upstream's `ResourcePool` reuses the ~150 MB
-   context arrays across search evaluations; we allocate and memset fresh
-   `Vec`s per evaluation. Pool them across evaluations if profiling shows
-   the memset matters at high context_bits.
-5. **Parallel annealing chains.** Selector annealing is sequential per
-   chain, but N chains at different seeds/temperatures can run in parallel
-   and merge best. Upstream also has an unused `taboo` map — taboo
-   diversification is untried on both sides.
+4. **Context-array pooling.** DONE 2026-12-02 (thread-local,
+   generation-marked; see the ratio findings above).
+5. **Parallel annealing chains.** TRIED AND REVERTED 2026-12-02: ~40x wall
+   time for ~6% smaller output. Not worth it. (Upstream's unused `taboo`
+   diversification remains untried if a single chain's optima prove weak.)
 6. **Exact size scoring.** The DEFLATE estimator caps at 2583 chars and our
    >2583 path sums window estimates (approximate). Swap in real DEFLATE
    (`miniz_oxide`) or zopfli for exact scores at the cost of speed.
@@ -324,6 +355,10 @@ list in the order shown.
 - 2026-12-01: `PLAN.md` drafted, reviewed, and approved with decisions D-1
   (versioned wire format), D-2 (names stand), D-3 (Safe web client fixture),
   D-4 (UUPS), D-5 (ETH/USD snapshot + pinned base fee). `PROGRESS.md` opened.
+- 2026-12-02: Compression lead work. Context-array pooling implemented
+  (thread-local, generation-marked). Parallel annealing tried and reverted
+  (40x time for 6% ratio). -O2 on the 535 KB bundle: 382 s → 128.8 s. Ratio
+  findings recorded: ~3 KB target met for minimal dApps (18 KB → 1.7 KB).
 - 2026-12-02: Phase 5 pipeline implemented (plugin-rolldown + plugin-vite,
   demo fixture, IPFS load verified). Hand-rolled chain ABI in the loader
   runtime (O-3 partial). Playwright/CSP automation remains.

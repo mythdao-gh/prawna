@@ -698,8 +698,7 @@ impl<'a> Scanner<'a> {
                 if self.ch(start) == b'/' as u16
                     && (self.tokens_preceding_expression()
                         || Self::keyword_with_expression_after(&self.last_significant_token))
-                {
-                    if let Some((end, closed)) = self.scan_regex(start) {
+                    && let Some((end, closed)) = self.scan_regex(start) {
                         let value = self.slice(start, end);
                         self.pos = end;
                         self.last_significant_token = value.clone();
@@ -710,7 +709,6 @@ impl<'a> Scanner<'a> {
                             closed: Some(closed),
                         });
                     }
-                }
 
                 // comments must be tried before the punctuator, since `//`
                 // and `/*` would otherwise scan as division/`*`
@@ -782,8 +780,7 @@ impl<'a> Scanner<'a> {
                         "}" => {
                             if self.mode_tag() == TAG_INTERPOLATION_IN_TEMPLATE
                                 && self.braces.len() == self.mode_nesting()
-                            {
-                                if let Some((end, kind)) = self.scan_template(start) {
+                                && let Some((end, kind)) = self.scan_template(start) {
                                     let value = self.slice(start, end);
                                     self.pos = end;
                                     if kind == 1 {
@@ -805,7 +802,6 @@ impl<'a> Scanner<'a> {
                                         });
                                     }
                                 }
-                            }
                             self.postfix_inc_dec = self.braces.pop().unwrap_or(false);
                             next_last = if self.postfix_inc_dec {
                                 TOK_EXPRESSION_BRACE_END.to_string()
@@ -889,8 +885,8 @@ impl<'a> Scanner<'a> {
                 }
 
                 // template
-                if self.ch(start) == b'`' as u16 {
-                    if let Some((end, kind)) = self.scan_template(start) {
+                if self.ch(start) == b'`' as u16
+                    && let Some((end, kind)) = self.scan_template(start) {
                         let value = self.slice(start, end);
                         self.pos = end;
                         if kind == 1 {
@@ -914,7 +910,6 @@ impl<'a> Scanner<'a> {
                             });
                         }
                     }
-                }
                 // fall through to whitespace etc.
             }
             _ => {}

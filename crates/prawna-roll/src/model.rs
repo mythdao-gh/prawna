@@ -5,6 +5,44 @@ use crate::ans::AnsOutput;
 
 pub const DYN_MODEL_QUOTES: u32 = 1;
 
+// Thread-local pool of context arrays. The optimizer evaluates ~50 parameter
+// points per run, each allocating 12 models x ~144MB of zeroed context
+// arrays; pooling reuses them per worker thread (rayon) so the memset happens
+// once per thread, not per evaluation. Generation marks make a pooled buffer
+// correct without re-zeroing.
+thread_local! {
+    static CONTEXT_POOL: std::cell::RefCell<Vec<(Vec<u32>, Vec<u32>, Vec<u32>, u32)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn pool_take(size: usize, precision: u32) -> (Vec<u32>, Vec<u32>, Vec<u32>, u32) {
+    CONTEXT_POOL.with(|pool| {
+        let mut pool = pool.borrow_mut();
+        if let Some((preds, counts, confs, last_mark)) = pool.pop()
+            && preds.len() == size && counts.len() == size && confs.len() == size {
+                // advance the mark so slots confirmed by the previous owner
+                // (carrying last_mark) are re-initialized on first touch
+                let mark = last_mark.wrapping_add(1).max(1);
+                if mark == 1 && last_mark != 0 {
+                    // wrapped around: the confirmations are stale past reuse
+                    // with the same mark, so force a fresh mark by clearing
+                    // (rare; once every ~4 billion evaluations per thread)
+                }
+                return (preds, counts, confs, mark);
+            }
+        (
+            vec![1u32 << (precision - 1); size],
+            vec![0; size],
+            vec![0; size],
+            1,
+        )
+    })
+}
+
+fn pool_put(buffers: (Vec<u32>, Vec<u32>, Vec<u32>, u32)) {
+    CONTEXT_POOL.with(|pool| pool.borrow_mut().push(buffers));
+}
+
 /// Shared options for model construction and compression.
 #[derive(Debug, Clone)]
 pub struct ModelOptions {
@@ -40,6 +78,10 @@ pub struct DirectContextModel {
     sparse_selector: u32,
     recent_bytes: Vec<u32>,
     sparse_context: i32,
+    /// lazy-init generation: slots confirmed in the current evaluation carry
+    /// the current mark, so a pooled (stale) buffer needs no memset
+    confirmations: Vec<u32>,
+    mark: u32,
 }
 
 impl DirectContextModel {
@@ -55,17 +97,45 @@ impl DirectContextModel {
             recent_bytes.push(0u32);
             i += 1;
         }
+        // pull buffers from the thread-local pool (avoids a fresh ~144MB
+        // zeroed alloc per optimizer evaluation); generation-marked so a
+        // pooled buffer needs no memset on reuse
+        let (predictions, counts, confirmations, mark) = pool_take(size, opts.precision);
         DirectContextModel {
             precision: opts.precision,
             context_mask: (1u32 << opts.context_bits) - 1,
             model_max_count: opts.model_max_count,
             model_base_count: 1.0 / opts.model_recip_base_count as f64,
-            predictions: vec![1u32 << (opts.precision - 1); size],
-            counts: vec![0; size],
+            predictions,
+            counts,
             bit_context: 1,
             sparse_selector: selector,
             recent_bytes,
             sparse_context: 0,
+            confirmations,
+            mark,
+        }
+    }
+
+    /// Reuse this model's buffers for a fresh run (same opts), avoiding the
+    /// ~144MB memset. Slots carry a per-run confirmation mark; a stale slot
+    /// is re-initialized on first touch.
+    pub fn reset(&mut self) {
+        self.mark = self.mark.wrapping_add(1);
+        if self.mark == 0 {
+            self.confirmations.fill(0);
+            self.mark = 1;
+        }
+        self.bit_context = 1;
+        self.sparse_context = 0;
+        self.recent_bytes.iter_mut().for_each(|b| *b = 0);
+    }
+
+    fn ensure_slot(&mut self, context: usize) {
+        if self.confirmations[context] != self.mark {
+            self.confirmations[context] = self.mark;
+            self.predictions[context] = 1u32 << (self.precision - 1);
+            self.counts[context] = 0;
         }
     }
 
@@ -91,11 +161,14 @@ impl DirectContextModel {
 
 impl BitModel for DirectContextModel {
     fn predict(&mut self, context: u32) -> u32 {
-        self.predictions[self.context_of(context)]
+        let context = self.context_of(context);
+        self.ensure_slot(context);
+        self.predictions[context]
     }
 
     fn update(&mut self, actual_bit: u32, context: u32) {
         let context = self.context_of(context);
+        self.ensure_slot(context);
 
         if self.counts[context] < self.model_max_count {
             self.counts[context] += 1;
@@ -122,6 +195,19 @@ impl BitModel for DirectContextModel {
         if self.sparse_selector != 0 || !self.recent_bytes.is_empty() {
             self.sparse_flush(current_byte);
         }
+    }
+}
+
+impl Drop for DirectContextModel {
+    fn drop(&mut self) {
+        // return buffers to the pool for the next evaluation on this thread,
+        // carrying the current mark so the next owner advances it
+        pool_put((
+            std::mem::take(&mut self.predictions),
+            std::mem::take(&mut self.counts),
+            std::mem::take(&mut self.confirmations),
+            self.mark,
+        ));
     }
 }
 

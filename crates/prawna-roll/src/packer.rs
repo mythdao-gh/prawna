@@ -421,47 +421,50 @@ fn optimize_flat(
         best.num_abbreviations = None;
     }
 
-    // sparseSelectors: simulated annealing (sequential by nature; the model
-    // is fast enough that this is not the bottleneck)
-    let mut rng = Rng(seed | 1);
-    let mut current = base_options.sparse_selectors.clone();
-    let mut current_size = best_size;
-    let mut temperature = 1.0f64;
-    let target_temperature = if level >= 2 { 0.1 } else { 0.9 };
-    while temperature > target_temperature {
-        let mut next = current.clone();
-        let mut added;
-        loop {
-            added = rng.below(AUTO_SELECTOR_LIMIT);
-            if !next.contains(&added) {
-                break;
+    // sparseSelectors: simulated annealing. Single chain: parallel chains
+    // (tried 2026-12-02) multiplied wall time ~40x for ~6% smaller output on
+    // the fixture — not worth it. Sequential; pooling covers the alloc cost.
+    let target_temperature = if level >= 2 { 0.1f64 } else { 0.9 };
+    {
+        let mut rng = Rng(seed | 1);
+        let mut current = base_options.sparse_selectors.clone();
+        let mut current_size = best_size;
+        let mut temperature = 1.0f64;
+        while temperature > target_temperature {
+            let mut next = current.clone();
+            let mut added;
+            loop {
+                added = rng.below(AUTO_SELECTOR_LIMIT);
+                if !next.contains(&added) {
+                    break;
+                }
             }
-        }
-        let idx = rng.below(next.len() as u32) as usize;
-        next[idx] = added;
-        next.sort_unstable();
+            let idx = rng.below(next.len() as u32) as usize;
+            next[idx] = added;
+            next.sort_unstable();
 
-        let point = SearchPoint {
-            sparse_selectors: Some(next.clone()),
-            ..best.clone()
-        };
-        let next_size = calculate_size(&point);
-        let rejected =
-            ((current_size as f64 - next_size as f64) / (6.0 * temperature)).exp() < rng.gen_f64();
-        progress(SearchProgress {
-            pass: "sparseSelectors".into(),
-            current_size: next_size,
-            best_size,
-        });
-        if next_size < best_size {
-            best = point.clone();
-            best_size = next_size;
+            let point = SearchPoint {
+                sparse_selectors: Some(next.clone()),
+                ..best.clone()
+            };
+            let next_size = calculate_size(&point);
+            let rejected = ((current_size as f64 - next_size as f64) / (6.0 * temperature)).exp()
+                < rng.gen_f64();
+            progress(SearchProgress {
+                pass: "sparseSelectors".into(),
+                current_size: next_size,
+                best_size,
+            });
+            if next_size < best_size {
+                best = point.clone();
+                best_size = next_size;
+            }
+            if !rejected {
+                current = next;
+                current_size = next_size;
+            }
+            temperature *= 0.99;
         }
-        if !rejected {
-            current = next;
-            current_size = next_size;
-        }
-        temperature *= 0.99;
     }
 
     // precision: linear search in [1, 21]
