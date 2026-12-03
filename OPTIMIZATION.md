@@ -123,19 +123,65 @@ that root.
 
 ---
 
+## O-6 CREATE2 / publish-path gas reduction
+
+- **Approach**: attack the 209 gas/byte piece cost. Leads: (a) pack the
+  initcode tighter — the current 13-byte prefix per piece is already minimal,
+  but the `pieces` mapping write (SSTORE, ~20k gas per new slot) is per piece;
+  batch pieces or store a single rolling manifest slot per chunk instead.
+  (b) Use `create` (not `create2`) where address predictability is not needed,
+  since create2 pays an extra keccak256 over the initcode (6 gas/byte of
+  initcode — for a 23.5KB piece that is ~140k gas, ~2.9% of the piece). (c)
+  Store only the bootstrap on-chain and move pieces off-chain entirely (O-1)
+  — the biggest lever, already the plan. (d) For the bootstrap, a single
+  contract under the 24KB cap avoids per-piece overhead.
+- **Impact**: (a) manifest-slot batching saves ~20k gas × (pieces−1) per chunk;
+  for a 10-piece chunk that is ~180k gas (~$0.30). (b) create vs create2:
+  ~$0.05/piece. These are second-order next to O-1's off-chain move, but they
+  matter for the bootstrap and for small fully-on-chain dApps.
+- **Measured basis**: 209 gas/byte all-in for a 23.5KB piece (Phase 4);
+  SSTORE new-slot ~20k gas is the per-piece fixed cost worth removing.
+
+## O-7 Self-reposting blob storage with validity proofs (distant)
+
+- **Approach**: store the payload in EIP-4844 blobs (cheap per byte) with a
+  self-reposting mechanism: on each read, the reader holds (or recomputes) a
+  validity proof that the blob content is correct, and the blob is re-posted
+  (re-anchored) so it persists past the ~18-day blob expiry. The proof system
+  is **risc0 groth16** for now (via Steel for the on-chain verify+state link);
+  once **leanVM** (github.com/leanEthereum/leanVM) is standardized and
+  consensus-accelerated, the same structure moves to it for cheaper proofs.
+  This gives Filecoin-like persistence security: content stays available as
+  long as anyone reads it, without a pinning service.
+- **Impact**: blobs are far cheaper per byte than contract code, so a
+  self-reposting blob store could keep even MB-scale apps "alive" on-chain at
+  a fraction of code cost. Runtime cost is minimal (verify a groth16 proof on
+  read; repost tx on visit). The catch: it is **distant** — depends on blob
+  repost mechanics, groth16 verify gas, and (for leanVM) a standardization
+  timeline we do not control. Park behind O-1/O-2.
+- **Open questions**: blob repost cadence and who pays; groth16 verify gas on
+  Base; Steel's current steel-verify surface for blob commitments; whether
+  "self-repost on read" can be incentivized without a keeper.
+- **Status**: idea stage. Not scheduled. Revisit after O-1 lands and the
+  anchor/pointer architecture is proven.
+
 ## Ordering (riskiest first, consistent with the main plan)
 
 1. **O-1 anchor + bootstrap** — proves the $1/$0.20 targets are reachable
    and changes the gateway's publish API (an anchor instead of chunk
    writes). Do first; it re-scopes Phase 5's on-chain build.
-2. **O-4 runtime sharing** — confirm the bootstrap embeds the runtime once;
-   cheap, do alongside O-1.
-3. **O-3 hand-rolled ABI** — shrinks the bootstrap toward the 2.9 KB budget;
-   do when the bootstrap is measured against that budget.
-4. **O-2 user-supplied chunks + dynamic import** — the largest loader change
+2. **O-6 CREATE2/publish-path gas** — cheap wins for the bootstrap and small
+   fully-on-chain dApps; do alongside O-1 (the gateway contract changes).
+3. **O-4 runtime sharing** — confirm the bootstrap embeds the runtime once;
+   cheap, partially done in Phase 5.
+4. **O-3 hand-rolled ABI** — shrinks the bootstrap toward the 2.9 KB budget;
+   partially done (fetch) in Phase 5; finish the rest.
+5. **O-2 user-supplied chunks + dynamic import** — the largest loader change
    (async user fetch inside link); do after O-1 lands so the anchor manifest
    format is fixed.
-5. **O-5 pinning** — operational; set up when O-1's IPFS path exists.
+6. **O-5 pinning** — operational; set up when O-1's IPFS path exists.
+7. **O-7 self-reposting blobs** — distant; revisit after O-1/O-2 prove the
+   pointer architecture.
 
 ## Interaction with the deferred Phase 1 leads
 
@@ -148,3 +194,5 @@ ratio leads are the lever before cutting features.
 ## Changelog
 
 - 2026-12-01: initial optimization subplan, following Phase 4's cost finding.
+- 2026-12-02: added O-6 (CREATE2/publish-path gas) and O-7 (self-reposting
+  blobs with risc0 groth16 / leanVM via Steel); renumbered ordering.
