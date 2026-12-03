@@ -1,0 +1,12 @@
+{
+  "name": "prawna-demo-fixture",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "build:onchain": "vite build --mode onchain",
+    "build:ipfs": "vite build --mode ipfs"
+  }
+}

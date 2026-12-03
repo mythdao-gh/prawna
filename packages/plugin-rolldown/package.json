@@ -1,0 +1,12 @@
+{
+  "name": "@prawna/plugin-rolldown",
+  "version": "0.0.1",
+  "description": "Rolldown plugin for the prawna pipeline: bundle -> minify -> loader transform -> compress -> publish manifest",
+  "type": "module",
+  "main": "src/index.js",
+  "license": "MIT",
+  "dependencies": {
+    "@prawna/loader": "0.0.1",
+    "@prawna/publisher": "0.0.1"
+  }
+}

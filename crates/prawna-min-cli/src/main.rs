@@ -68,7 +68,14 @@ fn main() -> Result<()> {
 
     let mut bundles = Vec::new();
     for path in &cli.inputs {
-        let source = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
+        let source = if path == "-" {
+            let mut buf = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)
+                .context("reading stdin")?;
+            buf
+        } else {
+            std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?
+        };
         bundles.push((path.clone(), source));
     }
 

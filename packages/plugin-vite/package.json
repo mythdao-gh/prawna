@@ -1,0 +1,11 @@
+{
+  "name": "@prawna/plugin-vite",
+  "version": "0.0.1",
+  "description": "Vite wrapper over @prawna/plugin-rolldown: dev / IPFS / on-chain output modes",
+  "type": "module",
+  "main": "src/index.js",
+  "license": "MIT",
+  "dependencies": {
+    "@prawna/plugin-rolldown": "0.0.1"
+  }
+}

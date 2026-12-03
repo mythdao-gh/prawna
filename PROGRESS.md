@@ -3,9 +3,9 @@
 Living document. Append entries at the top of each section as work lands;
 `PLAN.md` holds the approved design and is not edited for status.
 
-Current phase: Phase 4 — The Gateway serves a chunk on a Base fork (proof
-landed, BUT R-8 gas targets MISS at fixture scale — see the Phase 4 proof
-and the open architecture question below before moving to Phase 5).
+Current phase: Phase 5 — One command from app to chain (plugin pipeline
+landed; the browser-automation acceptance item is partial — the IPFS path
+loads over HTTP in Node, full Playwright + CSP modes are the remaining work).
 
 ## Cost basis (decision D-5)
 
@@ -22,7 +22,7 @@ and the open architecture question below before moving to Phase 5).
 | 2 The minifier shrinks the graph | proof landed | see below |
 | 3 The loader runs a graph off-chain | proof landed | see below |
 | 4 The Gateway serves a chunk on a Base fork | proof landed, targets MISS | see below |
-| 5 One command from app to chain | not started | — |
+| 5 One command from app to chain | pipeline landed | see below |
 | 6 It holds at scale | not started | — |
 
 ## Phase 1 proof (2026-12-01)
@@ -147,6 +147,25 @@ Recommendation: option 1 (gateway = anchor + bootstrap, payload on IPFS),
 keeping the code-chunk path for the bootstrap and small chunks. Awaiting
 your call.
 
+## Phase 5 progress (2026-12-02)
+
+`packages/plugin-rolldown` and `packages/plugin-vite` landed. One Rolldown
+plugin owns the pipeline (bundle → prawna-min → loader assemble → Roadroller
+compress → manifest); the Vite plugin wraps it with dev/ipfs/onchain modes.
+Dev mode is untouched (plugin is inert). On-chain/ipfs builds emit
+`prawna-manifest.json`, per-chunk compressed files, a shared
+`loader-runtime.js` (O-4: runtime emitted once, not per chunk), and an entry
+bootstrap wired to the right provider.
+
+Fixes learned (logged below): chunks are compressed body-only so the loader
+reads register metadata without decoding; the loader runs a decoded body
+returned as a string; hand-rolled `fetch(bytes32)` ABI (O-3) replaced ethers
+on the runtime path. Verified: dev build stock, ipfs build emits and loads
+the compressed chunk over HTTP, all loader/min/foundry tests green.
+
+Remaining for full R-5/R-9: Playwright browser automation with EIP-1193-only
+networking and the two CSP modes (eval-allowed and SRI-hashed).
+
 ## Optimization subplan (2026-12-01)
 
 `OPTIMIZATION.md` breaks down the response to the Phase 4 cost finding into
@@ -198,6 +217,15 @@ list in the order shown.
 
 ## Gotchas found
 
+- 2026-12-02 (Phase 5): compressing a whole loader chunk hides its register
+  metadata from `extractDeps` — compress the chunk BODY only and keep
+  `deps`/`signature` readable, or the loader cannot walk the graph.
+- 2026-12-02 (Phase 5): `execFileSync` with `input` pipes stdin but the child
+  still needs `-` as the input path; `prawna-min-cli` treated `-` as a literal
+  filename (only `prawna-roll-cli` handled stdin). Both now handle `-`.
+- 2026-12-02 (Phase 5): Vite 8 passes Rolldown plugins via
+  `build.rollupOptions.plugins`; entry chunk assets land in `dist/assets/` but
+  emitted assets land in `dist/` — bootstrap imports must be `../`-relative.
 - 2026-12-01 (Phase 4): a contract CONSTRUCTOR runs in the logic contract's
   context, so a proxied gateway has `owner` unset in proxy storage — proxies
   must be initialized via an `initialize()` delegatecall, never rely on the
@@ -296,6 +324,9 @@ list in the order shown.
 - 2026-12-01: `PLAN.md` drafted, reviewed, and approved with decisions D-1
   (versioned wire format), D-2 (names stand), D-3 (Safe web client fixture),
   D-4 (UUPS), D-5 (ETH/USD snapshot + pinned base fee). `PROGRESS.md` opened.
+- 2026-12-02: Phase 5 pipeline implemented (plugin-rolldown + plugin-vite,
+  demo fixture, IPFS load verified). Hand-rolled chain ABI in the loader
+  runtime (O-3 partial). Playwright/CSP automation remains.
 - 2026-12-01: Phase 4 implemented. `contracts/` (PrawnaGateway with
   UUPS-upgradeable owner-gated publish/fetch/EIP-5219 request, PrawnaProxy
   minimal ERC-1967, ChunkLib SSTORE2-style code chunks, hand-rolled, no

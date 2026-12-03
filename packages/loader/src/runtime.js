@@ -103,12 +103,53 @@ function instantiate(id, source, namespaces) {
     }
   };
 
-  // evaluate the chunk body
+  // evaluate the chunk body. A body may be a plain sequence of statements
+  // (uncompressed) OR a single `return (<roadroller decoder>)` expression
+  // that evaluates to the body's source (compressed) — in the latter case we
+  // decode, then run the decoded source as the real body.
   const fn = new Function("__register", `return (${source})`);
   const chunk = fn((body, meta) => ({ body, meta }));
-  chunk.body(__import, __export, __reexportAll);
+  const result = chunk.body(__import, __export, __reexportAll);
+  if (typeof result === "string") {
+    // compressed body: decode returned source and run it as the body
+    const decoded = new Function("__import", "__export", "__reexportAll", result);
+    decoded(__import, __export, __reexportAll);
+  }
 
   namespaces.set(id, namespace);
+}
+
+/**
+ * Chain provider with hand-rolled ABI encoding (O-3 — no ethers on the
+ * runtime path). The gateway's `fetch(bytes32)` selector is codegen'd from
+ * the contract ABI; the response is a single `bytes` (offset ++ length ++
+ * data), decoded by hand. `eth` is any EIP-1193 provider.
+ */
+// keccak256("fetch(bytes32)")[0..4] — computed once, shared with the contract
+const FETCH_SELECTOR = "0xb61771e5";
+
+export function chainProviderFromConfig(gatewayAddress, eth) {
+  if (!gatewayAddress || !eth) {
+    throw new Error("prawna: on-chain mode needs { gateway, provider } in globalThis.__prawna");
+  }
+  return {
+    async fetch(id) {
+      // chunk id (fnv1a-64 hex, 64 bits) -> bytes32, zero-padded left
+      const hex = (id.startsWith("m") ? id.slice(1) : id).padStart(64, "0");
+      const data = FETCH_SELECTOR + hex;
+      const result = await eth.request({
+        method: "eth_call",
+        params: [{ to: gatewayAddress, data }, "latest"],
+      });
+      // decode a single `bytes`: [offset(32)][length(32)][data]
+      const raw = result.slice(2);
+      const len = parseInt(raw.slice(64, 128), 16);
+      const bytesHex = raw.slice(128, 128 + len * 2);
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) bytes[i] = parseInt(bytesHex.slice(i * 2, i * 2 + 2), 16);
+      return new TextDecoder().decode(bytes);
+    },
+  };
 }
 
 /**
