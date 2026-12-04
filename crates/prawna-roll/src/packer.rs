@@ -2,9 +2,9 @@
 // 2.1.0 (MIT, Kang Seonghoon) with the search parallelized via rayon.
 // See NOTICE.md.
 
-use crate::do_pack::{do_pack, PackOptions, Packed};
+use crate::do_pack::{PackOptions, Packed, do_pack};
 use crate::model::DYN_MODEL_QUOTES;
-use crate::prep::{prepare_js, prepare_text, PreparedJs, PreparedText};
+use crate::prep::{PreparedJs, PreparedText, prepare_js, prepare_text};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 

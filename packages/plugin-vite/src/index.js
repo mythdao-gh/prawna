@@ -10,7 +10,7 @@
 import { prawna as rolldownPlugin } from "@prawna/plugin-rolldown";
 
 /**
- * @param {{ optimize?: number }} options
+ * @param {{ optimize?: number, sri?: boolean }} options
  */
 export function prawna(options = {}) {
   return {
@@ -26,7 +26,7 @@ export function prawna(options = {}) {
             ...config.build?.rollupOptions,
             plugins: [
               ...(config.build?.rollupOptions?.plugins ?? []),
-              target === "dev" ? null : rolldownPlugin({ mode: target, optimize: options.optimize }),
+              target === "dev" ? null : rolldownPlugin({ mode: target, optimize: options.optimize, sri: options.sri }),
             ].filter(Boolean),
           },
         },

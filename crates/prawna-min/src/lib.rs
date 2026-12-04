@@ -127,77 +127,97 @@ pub enum Error {
     Rewrite { message: String },
 }
 
+fn compress_options() -> Option<swc_ecma_minifier::option::CompressOptions> {
+    Some(swc_ecma_minifier::option::CompressOptions {
+        ..Default::default()
+    })
+}
+
 /// Run the configured passes over `job`, returning (name, source) bundles
 /// and per-pass stats.
 pub fn minify_job(job: &Job) -> Result<(Vec<(String, String)>, Stats), Error> {
     swc_common::GLOBALS.set(&swc_common::Globals::new(), || {
-        let mut stats = Stats::default();
-        let mut parsed = parse::parse_sources(&job.bundles)?;
-
-        if job.passes.swc_minify {
-            for bundle in &mut parsed.bundles {
-                // the minifier's mangle pass identifies bindings by the
-                // syntax contexts the resolver assigns; running optimize on
-                // un-resolved input mangles distinct bindings to the same
-                // name (observed: duplicate arrow params `(n,n)`)
-                let unresolved_mark = swc_common::Mark::new();
-                let top_level_mark = swc_common::Mark::new();
-                swc_ecma_visit::VisitMutWith::visit_mut_with(
-                    &mut bundle.program,
-                    &mut swc_ecma_transforms_base::resolver(unresolved_mark, top_level_mark, false),
-                );
-                bundle.program = swc_ecma_minifier::optimize(
-                    bundle.program.clone(),
-                    bundle.cm.clone(),
-                    None,
-                    None,
-                    &swc_ecma_minifier::option::MinifyOptions {
-                        compress: Some(swc_ecma_minifier::option::CompressOptions {
-                            ..Default::default()
-                        }),
-                        mangle: Some(swc_ecma_minifier::option::MangleOptions {
-                            top_level: Some(true),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    },
-                    &swc_ecma_minifier::option::ExtraOptions {
-                        unresolved_mark,
-                        top_level_mark,
-                        mangle_name_cache: None,
-                    },
-                );
-            }
-        }
-
-        if job.passes.pure_calls {
-            stats.pure_calls = hoist::hoist_pure_calls(&mut parsed, job.min_savings_bytes);
-        }
-        if job.passes.hoist_props {
-            stats.static_props = hoist::hoist_static_props(&mut parsed, job.min_savings_bytes);
-        }
-        if job.passes.fn_dedup {
-            stats.dedup = fn_dedup::dedup_functions(&mut parsed, job.min_savings_bytes);
-        }
-
-        // properties run LAST: SWC's compress inlines const variables into
-        // computed member expressions (`cfg[key]` -> `cfg["endpoint"]`), and
-        // the waterfall must see the resulting string-keyed sites so object
-        // keys and all accesses are renamed consistently
-        if job.passes.properties {
-            let sites = collect::collect_sites(&parsed);
-            let classified = classify::classify(&sites, &job.retain, job.seed);
-            stats.decisions = classified.decisions.clone();
-            rewrite::rewrite_programs(&mut parsed, &classified);
-        }
-
-        let mut out = Vec::with_capacity(parsed.bundles.len());
-        for bundle in &parsed.bundles {
-            out.push((
-                bundle.name.clone(),
-                parse::emit_program(&bundle.program, &bundle.cm, job.minify)?,
-            ));
+        let (out, stats) = run_pipeline(job, true)?;
+        // SWC's compress pass can produce invalid output in edge cases
+        // (observed 2026-12-04: sequence-expression var initializers
+        // re-parse as declarations — `let n=t={},e.a&&(...)` — on Vite's
+        // modulepreload polyfill). Verify the output parses; on failure,
+        // rerun with the compress pass disabled (mangle only).
+        let invalid = out.iter().any(|(name, source)| {
+            parse::parse_sources(&[(name.clone(), source.clone())]).is_err()
+        });
+        if invalid {
+            return run_pipeline(job, false);
         }
         Ok((out, stats))
     })
+}
+
+fn run_pipeline(job: &Job, compress: bool) -> Result<(Vec<(String, String)>, Stats), Error> {
+    let mut stats = Stats::default();
+    let mut parsed = parse::parse_sources(&job.bundles)?;
+
+    if job.passes.swc_minify {
+        for bundle in &mut parsed.bundles {
+            // the minifier's mangle pass identifies bindings by the
+            // syntax contexts the resolver assigns; running optimize on
+            // un-resolved input mangles distinct bindings to the same
+            // name (observed: duplicate arrow params `(n,n)`)
+            let unresolved_mark = swc_common::Mark::new();
+            let top_level_mark = swc_common::Mark::new();
+            swc_ecma_visit::VisitMutWith::visit_mut_with(
+                &mut bundle.program,
+                &mut swc_ecma_transforms_base::resolver(unresolved_mark, top_level_mark, false),
+            );
+            bundle.program = swc_ecma_minifier::optimize(
+                bundle.program.clone(),
+                bundle.cm.clone(),
+                None,
+                None,
+                &swc_ecma_minifier::option::MinifyOptions {
+                    compress: if compress { compress_options() } else { None },
+                    mangle: Some(swc_ecma_minifier::option::MangleOptions {
+                        top_level: Some(true),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                &swc_ecma_minifier::option::ExtraOptions {
+                    unresolved_mark,
+                    top_level_mark,
+                    mangle_name_cache: None,
+                },
+            );
+        }
+    }
+
+    if job.passes.pure_calls {
+        stats.pure_calls = hoist::hoist_pure_calls(&mut parsed, job.min_savings_bytes);
+    }
+    if job.passes.hoist_props {
+        stats.static_props = hoist::hoist_static_props(&mut parsed, job.min_savings_bytes);
+    }
+    if job.passes.fn_dedup {
+        stats.dedup = fn_dedup::dedup_functions(&mut parsed, job.min_savings_bytes);
+    }
+
+    // properties run LAST: SWC's compress inlines const variables into
+    // computed member expressions (`cfg[key]` -> `cfg["endpoint"]`), and
+    // the waterfall must see the resulting string-keyed sites so object
+    // keys and all accesses are renamed consistently
+    if job.passes.properties {
+        let sites = collect::collect_sites(&parsed);
+        let classified = classify::classify(&sites, &job.retain, job.seed);
+        stats.decisions = classified.decisions.clone();
+        rewrite::rewrite_programs(&mut parsed, &classified);
+    }
+
+    let mut out = Vec::with_capacity(parsed.bundles.len());
+    for bundle in &parsed.bundles {
+        out.push((
+            bundle.name.clone(),
+            parse::emit_program(&bundle.program, &bundle.cm, job.minify)?,
+        ));
+    }
+    Ok((out, stats))
 }

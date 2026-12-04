@@ -3,9 +3,9 @@
 Living document. Append entries at the top of each section as work lands;
 `PLAN.md` holds the approved design and is not edited for status.
 
-Current phase: Phase 5 — One command from app to chain (plugin pipeline
-landed; the browser-automation acceptance item is partial — the IPFS path
-loads over HTTP in Node, full Playwright + CSP modes are the remaining work).
+Current phase: Phase 5 — One command from app to chain (PROOF LANDED:
+both CSP modes pass in headless Chromium; see below, pending your sign-off
+before Phase 6).
 
 ## Cost basis (decision D-5)
 
@@ -22,7 +22,7 @@ loads over HTTP in Node, full Playwright + CSP modes are the remaining work).
 | 2 The minifier shrinks the graph | proof landed | see below |
 | 3 The loader runs a graph off-chain | proof landed | see below |
 | 4 The Gateway serves a chunk on a Base fork | proof landed, targets MISS | see below |
-| 5 One command from app to chain | pipeline landed | see below |
+| 5 One command from app to chain | proof landed | see below |
 | 6 It holds at scale | not started | — |
 
 ## Phase 1 proof (2026-12-01)
@@ -147,6 +147,31 @@ Recommendation: option 1 (gateway = anchor + bootstrap, payload on IPFS),
 keeping the code-chunk path for the bootstrap and small chunks. Awaiting
 your call.
 
+## Phase 5 proof (2026-12-04)
+
+`pnpm test:browser` (packages/e2e/browser-test.mjs): Playwright headless
+Chromium, both R-9 modes pass on the demo app (renders "Demo … total: 14"):
+
+- **eval-allowed + on-chain**: chunks published to a local-Anvil gateway;
+  the page's ONLY chain channel is an injected EIP-1193 provider bridged to
+  the test's Node connection (no RPC URLs in the page). CSP
+  `script-src 'self' 'unsafe-inline' 'unsafe-eval'`. Roadroller-compressed
+  chunk fetched via `eth_call`, decoded, rendered.
+- **SRI + ipfs-style**: uncompressed chunks served over HTTP with sha384
+  integrity (`loadFromScripts`); CSP `script-src 'self'` — no unsafe-eval,
+  no unsafe-inline, config via external file. Plugin SRI mode emits
+  integrity + deps in the manifest.
+
+Acceptance status R-5: dev stock ✓, IPFS build loads ✓, on-chain build
+emits manifest ✓, dev-mode DX untouched ✓. R-9: EIP-1193 only ✓, both CSP
+modes ✓. Phase 5 COMPLETE.
+
+Three real bugs found and fixed along the way (logged below): the
+`prawna-min-cli -o` flag collision that silently produced empty bundles,
+SWC's compress pass emitting invalid JS (sequence-initializer paren drop —
+now verified post-emit with a mangle-only fallback), and DOM host-surface
+properties needing retention (builtins list extended).
+
 ## Phase 5 progress (2026-12-02)
 
 `packages/plugin-rolldown` and `packages/plugin-vite` landed. One Rolldown
@@ -248,6 +273,28 @@ list in the order shown.
 
 ## Gotchas found
 
+- 2026-12-04 (Phase 5): CLI flag collision — the plugin passed `-o -` to
+  BOTH CLIs, but `prawna-min-cli`'s `-o` is `--out-dir` (roll's is
+  `--output-file`): the minified bundle was written into a directory
+  literally named `-` and the plugin assembled an EMPTY chunk. "It loads
+  with no errors" did NOT mean "it works" — an empty namespace loads fine.
+  Check rendered output, not just load success.
+- 2026-12-04 (Phase 5): SWC's compress pass can emit invalid JS — a
+  sequence-expression var initializer is printed without parens
+  (`let n=t={},e.a&&(t.a=e.a)`), which re-parses as a declaration of `e`.
+  `sequences: 0` and `inline: 0` do NOT prevent it. prawna-min now verifies
+  every emitted bundle re-parses and falls back to mangle-only (compress
+  disabled) when it doesn't.
+- 2026-12-04 (Phase 5): DOM host-surface properties (MutationObserver
+  `.observe`, link `.integrity`/`.referrerPolicy`/`.crossOrigin`, `.relList`,
+  `.supports`, …) must be retained or the waterfall renames them and the
+  browser throws at runtime. Builtins list extended; apps with other host
+  surfaces need per-app `--retain` (the Safe fixture will).
+- 2026-12-04 (Phase 5): unhandled promise rejections do NOT surface as
+  Playwright `pageerror` — the bootstrap catches and records errors on
+  `globalThis.__prawnaError` for diagnosis.
+- 2026-12-04 (Phase 5): leftover Anvil processes cause port conflicts that
+  hang later runs — the browser test now uses a randomized port.
 - 2026-12-02 (Phase 5): compressing a whole loader chunk hides its register
   metadata from `extractDeps` — compress the chunk BODY only and keep
   `deps`/`signature` readable, or the loader cannot walk the graph.
@@ -359,6 +406,11 @@ list in the order shown.
   (thread-local, generation-marked). Parallel annealing tried and reverted
   (40x time for 6% ratio). -O2 on the 535 KB bundle: 382 s → 128.8 s. Ratio
   findings recorded: ~3 KB target met for minimal dApps (18 KB → 1.7 KB).
+- 2026-12-04: Phase 5 browser automation landed: SRI loading path
+  (loadFromScripts + manifest integrity/deps), EIP-1193 injection bridge,
+  both CSP modes passing in Playwright. Fixed CLI `-o` collision, added
+  minify-output parse verification with mangle-only fallback, extended
+  builtins retain list for DOM host surface. Phase 5 COMPLETE.
 - 2026-12-02: Phase 5 pipeline implemented (plugin-rolldown + plugin-vite,
   demo fixture, IPFS load verified). Hand-rolled chain ABI in the loader
   runtime (O-3 partial). Playwright/CSP automation remains.

@@ -59,17 +59,69 @@ function extractDeps(source) {
   return JSON.parse(m[1]);
 }
 
-function instantiate(id, source, namespaces) {
+/**
+ * Load a chunk graph in a browser WITHOUT eval (SRI/CSP mode, PLAN.md R-9).
+ * Chunks are plain register-call sources served as files; each is loaded via
+ * a `<script src integrity>` tag, so CSP needs only `script-src 'self'` (or
+ * per-hash entries) — no `unsafe-eval`, no `unsafe-inline`. The manifest
+ * (from the plugin) carries `{ [id]: { deps, sri } }`.
+ *
+ * Execution order matches `load`: scripts are injected in dependency
+ * postorder and each registers itself through a global `__register`, then
+ * instantiation runs synchronously.
+ */
+export async function loadFromScripts(entryId, manifest, baseUrl, doc = globalThis.document) {
+  if (!doc) throw new Error("loadFromScripts needs a document");
+  const registry = new Map();
+  globalThis.__register = (body, meta) => {
+    const src = doc.currentScript?.src ?? "";
+    // currentScript.src is absolute; the id is the filename minus .js
+    const file = src.split("/").pop() ?? "";
+    const id = file.replace(/\.js$/, "");
+    if (!id || !manifest[id]) throw new Error(`prawna: chunk script with unknown id ${id}`);
+    registry.set(id, { body, meta });
+  };
+
+  const order = [];
+  const visiting = new Set();
+  function walk(id) {
+    if (registry.has(id) || visiting.has(id)) return;
+    visiting.add(id);
+    const entry = manifest[id];
+    if (!entry) throw new Error(`loader: chunk ${id} not in manifest`);
+    for (const dep of entry.deps ?? []) walk(dep);
+    order.push(id);
+  }
+  walk(entryId);
+
+  for (const id of order) {
+    const entry = manifest[id];
+    await new Promise((resolve, reject) => {
+      const script = doc.createElement("script");
+      script.src = `${baseUrl}${id}.js`;
+      if (entry.sri) script.integrity = entry.sri;
+      script.crossOrigin = "anonymous";
+      script.onload = resolve;
+      script.onerror = () => reject(new Error(`loader: failed to load chunk ${id}`));
+      doc.head.appendChild(script);
+    });
+  }
+
+  const namespaces = new Map();
+  for (const id of order) {
+    const { body } = registry.get(id);
+    instantiateRegistered(id, body, namespaces);
+  }
+  return namespaces.get(entryId);
+}
+
+function makeNamespaceRuntime(id, namespaces) {
   const namespace = {};
   const cells = new Map(); // export name -> { value }
 
   const __export = (name, value) => {
     // live binding that survives __reexportAll descriptor copies: the
     // getter must keep observing later __export calls for the same name.
-    // Store the value on a per-namespace cell map; the getter reads through
-    // it, so re-exporting (re-calling __export) updates the same cell and
-    // every copied descriptor (which closes over `cells`, not the value)
-    // stays live.
     let cell = cells.get(name);
     if (!cell) {
       cell = { value };
@@ -103,20 +155,28 @@ function instantiate(id, source, namespaces) {
     }
   };
 
+  return { namespace, __export, __import, __reexportAll };
+}
+
+function instantiateRegistered(id, body, namespaces) {
+  const { namespace, __export, __import, __reexportAll } = makeNamespaceRuntime(id, namespaces);
+  const result = body(__import, __export, __reexportAll);
+  if (typeof result === "string") {
+    // compressed body: decode returned source and run it as the body
+    const decoded = new Function("__import", "__export", "__reexportAll", result);
+    decoded(__import, __export, __reexportAll);
+  }
+  namespaces.set(id, namespace);
+}
+
+function instantiate(id, source, namespaces) {
   // evaluate the chunk body. A body may be a plain sequence of statements
   // (uncompressed) OR a single `return (<roadroller decoder>)` expression
   // that evaluates to the body's source (compressed) — in the latter case we
   // decode, then run the decoded source as the real body.
   const fn = new Function("__register", `return (${source})`);
   const chunk = fn((body, meta) => ({ body, meta }));
-  const result = chunk.body(__import, __export, __reexportAll);
-  if (typeof result === "string") {
-    // compressed body: decode returned source and run it as the body
-    const decoded = new Function("__import", "__export", "__reexportAll", result);
-    decoded(__import, __export, __reexportAll);
-  }
-
-  namespaces.set(id, namespace);
+  instantiateRegistered(id, chunk.body, namespaces);
 }
 
 /**

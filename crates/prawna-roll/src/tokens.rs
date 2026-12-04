@@ -421,11 +421,7 @@ impl<'a> Scanner<'a> {
             i += w;
             consumed_any = true;
         }
-        if consumed_any {
-            Some(i)
-        } else {
-            None
-        }
+        if consumed_any { Some(i) } else { None }
     }
 
     /// StringLiteral: /(['"])(?:(?!\1)[^\\\n\r]|\\(?:\r\n|[^]))*(\1)?/
@@ -580,11 +576,7 @@ impl<'a> Scanner<'a> {
                 j = k;
             }
         }
-        if j > start {
-            Some(j)
-        } else {
-            None
-        }
+        if j > start { Some(j) } else { None }
     }
 
     /// Template: /[`}](?:[^`\\$]|\\[^]|\$(?!\{))*(`|\$\{)?/
@@ -634,11 +626,7 @@ impl<'a> Scanner<'a> {
             }
             i += w;
         }
-        if i > start {
-            Some(i)
-        } else {
-            None
-        }
+        if i > start { Some(i) } else { None }
     }
 
     fn scan_line_terminator(&self, start: usize) -> Option<usize> {
@@ -698,17 +686,18 @@ impl<'a> Scanner<'a> {
                 if self.ch(start) == b'/' as u16
                     && (self.tokens_preceding_expression()
                         || Self::keyword_with_expression_after(&self.last_significant_token))
-                    && let Some((end, closed)) = self.scan_regex(start) {
-                        let value = self.slice(start, end);
-                        self.pos = end;
-                        self.last_significant_token = value.clone();
-                        self.postfix_inc_dec = true;
-                        return Some(Token {
-                            ty: TokenType::RegularExpressionLiteral,
-                            value,
-                            closed: Some(closed),
-                        });
-                    }
+                    && let Some((end, closed)) = self.scan_regex(start)
+                {
+                    let value = self.slice(start, end);
+                    self.pos = end;
+                    self.last_significant_token = value.clone();
+                    self.postfix_inc_dec = true;
+                    return Some(Token {
+                        ty: TokenType::RegularExpressionLiteral,
+                        value,
+                        closed: Some(closed),
+                    });
+                }
 
                 // comments must be tried before the punctuator, since `//`
                 // and `/*` would otherwise scan as division/`*`
@@ -780,28 +769,29 @@ impl<'a> Scanner<'a> {
                         "}" => {
                             if self.mode_tag() == TAG_INTERPOLATION_IN_TEMPLATE
                                 && self.braces.len() == self.mode_nesting()
-                                && let Some((end, kind)) = self.scan_template(start) {
-                                    let value = self.slice(start, end);
-                                    self.pos = end;
-                                    if kind == 1 {
-                                        self.last_significant_token =
-                                            TOK_INTERPOLATION_IN_TEMPLATE.to_string();
-                                        self.postfix_inc_dec = false;
-                                        return Some(Token {
-                                            ty: TokenType::TemplateMiddle,
-                                            value,
-                                            closed: None,
-                                        });
-                                    } else {
-                                        self.stack.pop();
-                                        self.postfix_inc_dec = true;
-                                        return Some(Token {
-                                            ty: TokenType::TemplateTail,
-                                            value,
-                                            closed: Some(kind == 0),
-                                        });
-                                    }
+                                && let Some((end, kind)) = self.scan_template(start)
+                            {
+                                let value = self.slice(start, end);
+                                self.pos = end;
+                                if kind == 1 {
+                                    self.last_significant_token =
+                                        TOK_INTERPOLATION_IN_TEMPLATE.to_string();
+                                    self.postfix_inc_dec = false;
+                                    return Some(Token {
+                                        ty: TokenType::TemplateMiddle,
+                                        value,
+                                        closed: None,
+                                    });
+                                } else {
+                                    self.stack.pop();
+                                    self.postfix_inc_dec = true;
+                                    return Some(Token {
+                                        ty: TokenType::TemplateTail,
+                                        value,
+                                        closed: Some(kind == 0),
+                                    });
                                 }
+                            }
                             self.postfix_inc_dec = self.braces.pop().unwrap_or(false);
                             next_last = if self.postfix_inc_dec {
                                 TOK_EXPRESSION_BRACE_END.to_string()
@@ -886,30 +876,31 @@ impl<'a> Scanner<'a> {
 
                 // template
                 if self.ch(start) == b'`' as u16
-                    && let Some((end, kind)) = self.scan_template(start) {
-                        let value = self.slice(start, end);
-                        self.pos = end;
-                        if kind == 1 {
-                            self.last_significant_token = TOK_INTERPOLATION_IN_TEMPLATE.to_string();
-                            self.stack.push(Mode {
-                                tag: TAG_INTERPOLATION_IN_TEMPLATE,
-                                nesting: self.braces.len(),
-                            });
-                            self.postfix_inc_dec = false;
-                            return Some(Token {
-                                ty: TokenType::TemplateHead,
-                                value,
-                                closed: None,
-                            });
-                        } else {
-                            self.postfix_inc_dec = true;
-                            return Some(Token {
-                                ty: TokenType::NoSubstitutionTemplate,
-                                value,
-                                closed: Some(kind == 0),
-                            });
-                        }
+                    && let Some((end, kind)) = self.scan_template(start)
+                {
+                    let value = self.slice(start, end);
+                    self.pos = end;
+                    if kind == 1 {
+                        self.last_significant_token = TOK_INTERPOLATION_IN_TEMPLATE.to_string();
+                        self.stack.push(Mode {
+                            tag: TAG_INTERPOLATION_IN_TEMPLATE,
+                            nesting: self.braces.len(),
+                        });
+                        self.postfix_inc_dec = false;
+                        return Some(Token {
+                            ty: TokenType::TemplateHead,
+                            value,
+                            closed: None,
+                        });
+                    } else {
+                        self.postfix_inc_dec = true;
+                        return Some(Token {
+                            ty: TokenType::NoSubstitutionTemplate,
+                            value,
+                            closed: Some(kind == 0),
+                        });
                     }
+                }
                 // fall through to whitespace etc.
             }
             _ => {}

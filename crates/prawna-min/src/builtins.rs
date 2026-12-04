@@ -465,4 +465,19 @@ const BUILTINS: &[&str] = &[
     "undefined",
     "symbol",
     "bigint",
+    // --- Additional browser/bundler runtime surface ---
+    // MutationObserver / DOM observers
+    "observe", "childList", "subtree", "addedNodes", "removedNodes",
+    "attributeName", "attributeOldValue", "characterData",
+    // link/preload + fetch RequestInit properties
+    "relList", "rel", "supports", "integrity", "referrerPolicy",
+    "crossOrigin", "href", "as", "type", "media", "disabled",
+    // module scripts / workers
+    "onmessage", "onerror", "onload", "src", "href", "nonce",
+    // common element properties not already listed
+    "style", "className", "classList", "dataset", "hidden", "title",
+    "value", "checked", "selected", "placeholder", "src", "alt",
+    "width", "height", "id", "role", "tabIndex", "contentEditable",
+    // crypto / encoding
+    "digest", "subtle", "getRandomValues", "encode", "decode",
 ];

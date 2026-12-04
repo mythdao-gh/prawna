@@ -19,17 +19,20 @@ fn pool_take(size: usize, precision: u32) -> (Vec<u32>, Vec<u32>, Vec<u32>, u32)
     CONTEXT_POOL.with(|pool| {
         let mut pool = pool.borrow_mut();
         if let Some((preds, counts, confs, last_mark)) = pool.pop()
-            && preds.len() == size && counts.len() == size && confs.len() == size {
-                // advance the mark so slots confirmed by the previous owner
-                // (carrying last_mark) are re-initialized on first touch
-                let mark = last_mark.wrapping_add(1).max(1);
-                if mark == 1 && last_mark != 0 {
-                    // wrapped around: the confirmations are stale past reuse
-                    // with the same mark, so force a fresh mark by clearing
-                    // (rare; once every ~4 billion evaluations per thread)
-                }
-                return (preds, counts, confs, mark);
+            && preds.len() == size
+            && counts.len() == size
+            && confs.len() == size
+        {
+            // advance the mark so slots confirmed by the previous owner
+            // (carrying last_mark) are re-initialized on first touch
+            let mark = last_mark.wrapping_add(1).max(1);
+            if mark == 1 && last_mark != 0 {
+                // wrapped around: the confirmations are stale past reuse
+                // with the same mark, so force a fresh mark by clearing
+                // (rare; once every ~4 billion evaluations per thread)
             }
+            return (preds, counts, confs, mark);
+        }
         (
             vec![1u32 << (precision - 1); size],
             vec![0; size],
