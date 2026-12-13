@@ -26,7 +26,14 @@ contract PrawnaGateway {
     /// lets the loader detect a gateway upgrade mid-session.
     uint256 public version;
 
+    /// O-1: the content anchor. keccak256(concat(entryId32, sha256_i...)) over
+    /// the published chunk set (ids sorted ascending). The full payload lives
+    /// off-chain (IPFS, user-supplied, ...); this 32-byte root is what the
+    /// chain guarantees. An anchor of 0 means "no anchored payload".
+    bytes32 public anchor;
+
     event Published(bytes32 indexed salt, address indexed piece, uint256 size);
+    event AnchorSet(bytes32 indexed root);
     event Upgraded(address indexed implementation, uint256 version);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 
@@ -72,6 +79,86 @@ contract PrawnaGateway {
         pieces[salt] = piece;
         emit Published(salt, piece, data.length);
     }
+
+    /// @notice O-6: publish ALL pieces of one chunk in a single transaction.
+    /// Same per-piece CREATE2 + mapping writes as N `publish` calls, but the
+    /// 21k base transaction cost and per-call overhead are paid once. A chunk
+    /// that splits into 10 pieces saves ~190k gas (~$0.32 at the pinned fee).
+    function publishChunk(bytes32 id, bytes[] calldata data) external onlyOwner {
+        for (uint256 i = 0; i < data.length; i++) {
+            bytes32 salt = keccak256(abi.encodePacked(id, i));
+            address piece = ChunkLib.deployPiece(salt, data[i]);
+            pieces[salt] = piece;
+            emit Published(salt, piece, data[i].length);
+        }
+    }
+
+    /// @notice O-1: commit the content root of the off-chain payload. The
+    /// root is keccak256(concat(entryId32, sha256_1..sha256_n)) with chunks
+    /// sorted ascending by id — computed by the publisher, verified by the
+    /// loader before any chunk is evaluated. Owner-gated like publish.
+    function setAnchor(bytes32 root) external onlyOwner {
+        anchor = root;
+        emit AnchorSet(root);
+    }
+
+    /// @notice O-6(a): publish a fully-on-chain chunk with the manifest
+    /// stored as ONE slot (address array under the chunk id) instead of one
+    /// mapping slot per piece — saves ~20k gas per extra piece — and with
+    /// `create` deployment (no CREATE2 initcode keccak, ~6 gas/initcode
+    /// byte per piece). Pieces are split off-chain (the publisher sends
+    /// bytes[] calldata, so no contract-side copy loop). Read back via
+    /// `fetchAnchored`. Use this for small fully-on-chain dApps; `publish`
+    /// + `publishChunk` remain for the salt-predictable path.
+    function publishChunkAnchored(bytes32 id, bytes[] calldata data) external onlyOwner {
+        address[] memory addrs = new address[](data.length);
+        for (uint256 i = 0; i < data.length; i++) {
+            addrs[i] = ChunkLib.deployPiecePlain(data[i]);
+        }
+        anchoredPieces[id] = addrs;
+        emit Published(id, addrs[0], data.length);
+    }
+
+    /// @notice O-6(a) incremental variant: append ONE anchored piece at
+    /// `index`. A chunk bigger than one transaction can hold is published
+    /// piece-by-piece (each tx stays under the block gas limit); the array
+    /// grows on demand. Overwriting an existing index reverts — pieces are
+    /// immutable once deployed.
+    function publishAnchoredPiece(bytes32 id, uint256 index, bytes calldata data)
+        external
+        onlyOwner
+    {
+        address[] storage addrs = anchoredPieces[id];
+        while (addrs.length <= index) {
+            addrs.push(address(0));
+        }
+        require(addrs[index] == address(0), "PrawnaGateway: piece exists");
+        addrs[index] = ChunkLib.deployPiecePlain(data);
+        emit Published(id, addrs[index], data.length);
+    }
+
+    /// @notice O-6(a): fetch a chunk published with `publishChunkAnchored`.
+    function fetchAnchored(bytes32 id) external view returns (bytes memory out) {
+        address[] memory addrs = anchoredPieces[id];
+        require(addrs.length > 0, "PrawnaGateway: unknown anchored chunk");
+        uint256 total = 0;
+        for (uint256 i = 0; i < addrs.length; i++) {
+            total += ChunkLib.pieceSize(addrs[i]);
+        }
+        out = new bytes(total);
+        uint256 offset = 0;
+        for (uint256 i = 0; i < addrs.length; i++) {
+            uint256 size = ChunkLib.pieceSize(addrs[i]);
+            assembly {
+                extcodecopy(mload(add(add(addrs, 0x20), shl(5, i))), add(add(out, 0x20), offset), 1, size)
+            }
+            offset += size;
+        }
+    }
+
+    /// O-6(a): chunk id -> ordered piece addresses (one SSTORE slot per
+    /// chunk, not per piece).
+    mapping(bytes32 => address[]) internal anchoredPieces;
 
     /// @notice The piece address for a salt, deployed or not.
     function pieceAddressOf(bytes32 salt, bytes calldata data) external view returns (address) {

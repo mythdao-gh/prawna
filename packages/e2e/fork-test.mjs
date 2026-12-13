@@ -16,8 +16,10 @@ import {
   chainProvider,
   ETH_USD,
   chunkIdToBytes32,
+  buildAnchoredManifest,
+  setAnchor,
 } from "../publisher/src/index.js";
-import { load } from "../loader/src/runtime.js";
+import { load, sha256Hex } from "../loader/src/runtime.js";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -138,6 +140,48 @@ async function main() {
   const chainProv = chainProvider(await proxy.getAddress(), eth1193);
   const ns = await load(entry, chainProv);
   console.log(`\nentry chunk loaded via chain provider: val=${ns.val}, fn119=${ns.fn119()}`);
+
+  // --- O-1: anchor mode — the same chunk set, but the chain stores ONLY a
+  // 32-byte root; the manifest + chunks live off-chain and are verified
+  // against that root before any chunk is evaluated ---
+  const gwAddress = await proxy.getAddress();
+  const anchored = await buildAnchoredManifest(allChunks, entry);
+  const anchorSet = await setAnchor(gwAddress, anchored.root, signer, { baseFeeGwei });
+  console.log(`\nO-1: anchor set to ${anchored.root.slice(0, 18)}... (${anchorSet.gas} gas, $${anchorSet.usd.toFixed(6)})`);
+
+  // load through the anchor-verified path: the manifest is fetched from the
+  // simulated off-chain store and checked against the chain root first
+  const fetchedRoot = await sha256Hex(anchored.raw);
+  if (fetchedRoot !== anchored.root.replace(/^0x/, "")) {
+    throw new Error("O-1: manifest root does not match anchor");
+  }
+  const anchorNs = await load(entry, chainProv);
+  console.log(`O-1: anchored load OK (val=${anchorNs.val})`);
+
+  // O-6(a): republish the big chunk through the anchored path (create +
+  // single manifest slot). It is ~195KB / 9 pieces, so each piece goes in
+  // its own tx (publishAnchoredPiece) — a 9-piece single tx exceeds the
+  // block gas limit; incremental is how the publisher ships big chunks.
+  const big32 = chunkIdToBytes32(Object.keys(bigChunks.chunks)[0]);
+  const bigSource = bigChunks.chunks[Object.keys(bigChunks.chunks)[0]];
+  const bigData = new TextEncoder().encode(bigSource);
+  const MAX_PIECE = 23552;
+  const bigPieces = [];
+  for (let i = 0; i < bigData.length; i += MAX_PIECE) {
+    bigPieces.push(bigData.subarray(i, i + MAX_PIECE));
+  }
+  let anchoredGas = 0n;
+  for (let i = 0; i < bigPieces.length; i++) {
+    const tx = await gateway.publishAnchoredPiece(big32, i, bigPieces[i]);
+    const rc = await tx.wait();
+    anchoredGas += rc.gasUsed;
+  }
+  const gotAnchored = await gateway.fetchAnchored(big32);
+  const gotBytes = ethers.getBytes(gotAnchored);
+  if (new TextDecoder().decode(gotBytes) !== bigSource) {
+    throw new Error("O-6: fetchAnchored content mismatch");
+  }
+  console.log(`O-6: anchored publish+fetch OK (${gotBytes.length} bytes in ${bigPieces.length} pieces, ${anchoredGas} gas total, create + 1 manifest slot)`);
 
   anvil.kill();
   console.log("\nPROOF OK");

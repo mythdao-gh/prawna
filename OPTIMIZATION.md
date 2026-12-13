@@ -139,6 +139,14 @@ that root.
   for a 10-piece chunk that is ~180k gas (~$0.30). (b) create vs create2:
   ~$0.05/piece. These are second-order next to O-1's off-chain move, but they
   matter for the bootstrap and for small fully-on-chain dApps.
+- **LANDED 2026-12-04**: `publishChunk` (batched salt path),
+  `publishChunkAnchored`/`publishAnchoredPiece`/`fetchAnchored` (create +
+  one address-array slot per chunk), `ChunkLib.deployPiecePlain`. Measured
+  (forge): 4-piece 4KB chunk = 1,147,200 gas anchored vs 1,199,428 per-piece
+  (~4.4% / ~$0.09 saved; saves scale with piece count). Note: a 9-piece
+  chunk cannot go in ONE tx (~30M gas > block limit) — the publisher uses
+  the incremental `publishAnchoredPiece` per piece (verified e2e on the
+  fork with a 198KB/9-piece chunk).
 - **Measured basis**: 209 gas/byte all-in for a 23.5KB piece (Phase 4);
   SSTORE new-slot ~20k gas is the per-piece fixed cost worth removing.
 
@@ -196,3 +204,12 @@ ratio leads are the lever before cutting features.
 - 2026-12-01: initial optimization subplan, following Phase 4's cost finding.
 - 2026-12-02: added O-6 (CREATE2/publish-path gas) and O-7 (self-reposting
   blobs with risc0 groth16 / leanVM via Steel); renumbered ordering.
+- 2026-12-04: O-1 and O-6 landed. Gateway: `anchor` state + `setAnchor`,
+  `publishChunkAnchored`/`publishAnchoredPiece`/`fetchAnchored`, `publishChunk`.
+  Publisher: `buildAnchoredManifest` (root = sha256 of canonical manifest
+  bytes, chunk integrity sha384 inside the verified manifest) + `setAnchor`.
+  Loader: `loadAnchored` verifies the payload root against the chain anchor
+  and each chunk's sha384 before any evaluation. Fork e2e: anchor set =
+  52,259 gas ($0.087); full anchored chunk set loads. O-6 measured: ~4.4%
+  off a 4-piece chunk; 9-piece chunks must publish one piece per tx
+  (block gas limit), proven e2e.

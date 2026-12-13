@@ -101,3 +101,47 @@ test("bootstrap source evaluates under eval (CSP unsafe-eval path)", async () =>
   assert.equal(globalThis.__loaded.main(), "6.28|2|3|lib|HI|-");
   delete globalThis.__loaded;
 });
+
+import { loadAnchored } from "../src/runtime.js";
+
+test("loadAnchored: verifies root, loads graph, rejects tampered payload", async () => {
+  const graph = [
+    { path: "lib/a.js", source: `export const a = 1;` },
+    { path: "lib/b.js", source: `import { a } from "./a.js";\nexport const b = a + 1;` },
+    { path: "lib/index.js", source: `import { b } from "./b.js";\nexport const total = b;` },
+  ];
+  const { chunks, entry } = assemble(graph, "lib/index.js");
+
+  // build the anchored manifest exactly like the publisher does
+  const entries = Object.entries(chunks).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
+  const manifest = { format: "prawna-anchor-1", entry, chunks: {} };
+  for (const [id, source] of entries) {
+    const digest = await crypto.subtle.digest("SHA-384", new TextEncoder().encode(source));
+    manifest.chunks[id] = {
+      integrity: "sha384-" + Buffer.from(new Uint8Array(digest)).toString("base64"),
+    };
+  }
+  const raw = new TextEncoder().encode(JSON.stringify(manifest));
+  const rootDigest = await crypto.subtle.digest("SHA-256", raw);
+  const root = "0x" + [...new Uint8Array(rootDigest)]
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
+
+  const rootProvider = { async fetchRoot() { return { manifest, raw }; } };
+  const provider = memoryProvider(chunks);
+  const ns = await loadAnchored(entry, rootProvider, root, provider);
+  assert.equal(ns.total, 2);
+
+  // tamper: swap a chunk's bytes after manifest verification is bypassed —
+  // the provider serves wrong bytes, sha384 must catch it
+  const tampered = { ...chunks, [entries[0][0]]: chunks[entries[0][0]] + "\n// tampered" };
+  await assert.rejects(
+    () => loadAnchored(entry, rootProvider, root, memoryProvider(tampered)),
+    /failed sha384 verification/
+  );
+
+  // tamper: wrong root (payload swapped wholesale)
+  await assert.rejects(
+    () => loadAnchored(entry, { async fetchRoot() { return { manifest: { ...manifest, entry: "zzz" }, raw }; } }, root, provider),
+    /anchor mismatch|entry .* != requested/
+  );
+});

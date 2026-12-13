@@ -143,9 +143,9 @@ pub fn minify_job(job: &Job) -> Result<(Vec<(String, String)>, Stats), Error> {
         // re-parse as declarations — `let n=t={},e.a&&(...)` — on Vite's
         // modulepreload polyfill). Verify the output parses; on failure,
         // rerun with the compress pass disabled (mangle only).
-        let invalid = out.iter().any(|(name, source)| {
-            parse::parse_sources(&[(name.clone(), source.clone())]).is_err()
-        });
+        let invalid = out
+            .iter()
+            .any(|(name, source)| parse::parse_sources(&[(name.clone(), source.clone())]).is_err());
         if invalid {
             return run_pipeline(job, false);
         }

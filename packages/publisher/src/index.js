@@ -148,3 +148,53 @@ export function chainProvider(gatewayAddress, eth) {
     },
   };
 }
+
+// ---------------------------------------------------------------------------
+// O-1: anchor path — payload off-chain (IPFS / user-supplied), only a 32-byte
+// content root on-chain. Root = sha256(canonical manifest bytes); chunk
+// integrity rides inside the verified manifest as sha384 strings.
+// ---------------------------------------------------------------------------
+
+/** ABI fragment for the anchor surface (publisher-side ethers usage). */
+export const ANCHOR_ABI = [
+  "function setAnchor(bytes32 root)",
+  "function anchor() view returns (bytes32)",
+  "function publishChunkAnchored(bytes32 id, bytes[] data)",
+  "function fetchAnchored(bytes32 id) view returns (bytes)",
+];
+
+/**
+ * Build the canonical anchored manifest for a chunk set. Chunk integrity is
+ * sha384 of the exact published source; the manifest is the object the
+ * loader fetches and verifies against the chain's 32-byte root.
+ */
+export async function buildAnchoredManifest(chunks, entry) {
+  const entries = Object.entries(chunks).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const manifest = { format: "prawna-anchor-1", entry, chunks: {} };
+  for (const [id, source] of entries) {
+    const digest = await crypto.subtle.digest("SHA-384", new TextEncoder().encode(source));
+    const integrity =
+      "sha384-" + btoa(String.fromCharCode(...new Uint8Array(digest)));
+    manifest.chunks[id] = { bytes: new TextEncoder().encode(source).length, integrity };
+  }
+  const raw = new TextEncoder().encode(JSON.stringify(manifest));
+  const rootDigest = await crypto.subtle.digest("SHA-256", raw);
+  const root = "0x" + [...new Uint8Array(rootDigest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return { manifest, raw, root };
+}
+
+/**
+ * O-1 publish: set the anchor root (owner tx, ~46k gas). The chunk set
+ * itself is pushed to IPFS by the caller (see packages/publisher README /
+ * O-5); this commits only the root.
+ */
+export async function setAnchor(gatewayAddress, root, signer, opts = {}) {
+  const gateway = new ethers.Contract(gatewayAddress, ANCHOR_ABI, signer);
+  const tx = await gateway.setAnchor(root);
+  const receipt = await tx.wait();
+  return {
+    root,
+    gas: receipt.gasUsed.toString(),
+    usd: (Number(receipt.gasUsed) * Number(opts.baseFeeGwei ?? 1.005) * 1e9 * ETH_USD) / 1e18,
+  };
+}

@@ -19,6 +19,84 @@ export function memoryProvider(chunks) {
 }
 
 /**
+ * O-1: anchor verification helpers. The chain stores ONLY a 32-byte root
+ * (gateway.anchor); the payload — manifest and chunks — lives off-chain
+ * (IPFS, user-supplied, ...) and is verified against that root before any
+ * chunk is evaluated.
+ *
+ * Root format: sha256(canonicalManifestBytes) where canonicalManifestBytes
+ * is the exact manifest JSON the publisher emitted. Chunk integrity is
+ * carried inside the verified manifest as sha384 integrity strings (the
+ * same strings the SRI path uses).
+ */
+export async function sha256Hex(bytes) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Verify a fetched manifest against the on-chain anchor root, then load
+ * through the eval path (provider) — verifying each chunk's sha384 against
+ * the verified manifest before instantiation.
+ *
+ * @param {string} entryId
+ * @param {{ fetchRoot(): Promise<{manifest: object, raw: Uint8Array}> }} rootProvider
+ *   fetches the manifest bytes from the content-addressed store
+ * @param {string} expectedRoot hex sha256 root from gateway.anchor
+ * @param {{ fetch(id: string): Promise<string> }} provider chunk source provider
+ */
+export async function loadAnchored(entryId, rootProvider, expectedRoot, provider) {
+  const { manifest, raw } = await rootProvider.fetchRoot();
+  const root = await sha256Hex(raw);
+  if (root !== expectedRoot.replace(/^0x/, "")) {
+    throw new Error(`prawna: anchor mismatch — payload root ${root} != chain root ${expectedRoot}`);
+  }
+  if (!manifest.entry || !manifest.chunks) {
+    throw new Error("prawna: anchor manifest missing entry/chunks");
+  }
+  if (manifest.entry !== entryId) {
+    throw new Error(`prawna: anchor manifest entry ${manifest.entry} != requested ${entryId}`);
+  }
+  // the manifest carries per-chunk sha384 as `integrity` (same field the
+  // SRI script-tag path uses); verify-then-evaluate: prefetch with
+  // integrity verification before any chunk is instantiated
+  const sources = new Map();
+  const order = [];
+  const visiting = new Set();
+  async function prefetch(id) {
+    if (sources.has(id)) return;
+    if (visiting.has(id)) throw new Error(`loader: circular dependency involving ${id}`);
+    visiting.add(id);
+    const meta = manifest.chunks[id];
+    if (!meta) throw new Error(`prawna: chunk ${id} not in verified manifest`);
+    const source = await provider.fetch(id);
+    if (meta.integrity || meta.sri) {
+      const actual = await sha384Base64(new TextEncoder().encode(source));
+      if (`sha384-${actual}` !== (meta.integrity || meta.sri)) {
+        throw new Error(`prawna: chunk ${id} failed sha384 verification`);
+      }
+    }
+    sources.set(id, source);
+    const deps = extractDeps(source);
+    for (const dep of deps) await prefetch(dep);
+    visiting.delete(id);
+    order.push(id);
+  }
+  await prefetch(entryId);
+  const namespaces = new Map();
+  for (const id of order) instantiate(id, sources.get(id), namespaces);
+  return namespaces.get(entryId);
+}
+
+async function sha384Base64(bytes) {
+  const digest = await crypto.subtle.digest("SHA-384", bytes);
+  let bin = "";
+  const view = new Uint8Array(digest);
+  for (const b of view) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+/**
  * Load the chunk graph reachable from `entryId`.
  * @param {string} entryId
  * @param {Provider} provider
@@ -115,7 +193,7 @@ export async function loadFromScripts(entryId, manifest, baseUrl, doc = globalTh
   return namespaces.get(entryId);
 }
 
-function makeNamespaceRuntime(id, namespaces) {
+function makeNamespaceRuntime(_id, namespaces) {
   const namespace = {};
   const cells = new Map(); // export name -> { value }
 

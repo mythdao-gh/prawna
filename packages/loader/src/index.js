@@ -9,7 +9,7 @@ import {
 } from "./transform.js";
 
 export { contentIdentifier, analyzeModule, transformModule } from "./transform.js";
-export { load, memoryProvider, bootstrapSource } from "./runtime.js";
+export { load, memoryProvider, bootstrapSource, loadAnchored, sha256Hex } from "./runtime.js";
 
 /**
  * @param {{ path: string, source: string }[]} modules — every module in the graph

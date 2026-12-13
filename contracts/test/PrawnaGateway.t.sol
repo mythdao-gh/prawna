@@ -148,3 +148,131 @@ contract PrawnaGatewayTest {
 
     event log_named_uint(string key, uint256 value);
 }
+
+/// O-1/O-6 additions: anchor commit, batched plain-create publishing.
+contract PrawnaGatewayO6Test {
+    Vm constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+
+    event GasLog(string label, uint256 gas);
+
+    PrawnaGateway gateway;
+
+    function setUp() public {
+        gateway = new PrawnaGateway();
+    }
+
+    function test_setAnchorCommit() public {
+        // this test contract IS the owner (constructor sets owner = msg.sender)
+        gateway.setAnchor(bytes32(uint256(42)));
+        assert(gateway.anchor() == bytes32(uint256(42)));
+        vm.prank(vm.addr(0xBAD));
+        vm.expectRevert();
+        gateway.setAnchor(bytes32(uint256(1)));
+    }
+
+    function test_publishChunkAnchored_singlePiece() public {
+        bytes memory data = "anchored payload";
+        bytes32 id = bytes32(uint256(7));
+        bytes[] memory pieces = new bytes[](1);
+        pieces[0] = data;
+        gateway.publishChunkAnchored(id, pieces);
+        bytes memory got = gateway.fetchAnchored(id);
+        assert(keccak256(got) == keccak256(data));
+    }
+
+    function test_publishChunkAnchored_multipiece() public {
+        bytes32 id = bytes32(uint256(8));
+        bytes memory a = new bytes(1000);
+        bytes memory b = new bytes(500);
+        for (uint256 i = 0; i < 1000; i++) a[i] = bytes1(uint8(i % 251));
+        for (uint256 i = 0; i < 500; i++) b[i] = bytes1(uint8(i % 241));
+        bytes[] memory pieces = new bytes[](2);
+        pieces[0] = a;
+        pieces[1] = b;
+        gateway.publishChunkAnchored(id, pieces);
+        bytes memory got = gateway.fetchAnchored(id);
+        assert(keccak256(got) == keccak256(bytes.concat(a, b)));
+    }
+
+    function test_publishChunkAnchored_unknownReverts() public {
+        vm.expectRevert();
+        gateway.fetchAnchored(bytes32(uint256(99)));
+    }
+
+    function test_publishChunk_batchedEquivalence() public {
+        // publishChunk (batched salt path) matches N publish calls
+        bytes32 id = bytes32(uint256(9));
+        bytes memory a = new bytes(600);
+        bytes memory b = new bytes(400);
+        for (uint256 i = 0; i < 600; i++) a[i] = bytes1(uint8(i % 253));
+        for (uint256 i = 0; i < 400; i++) b[i] = bytes1(uint8(i % 247));
+        bytes[] memory pieces = new bytes[](2);
+        pieces[0] = a;
+        pieces[1] = b;
+        gateway.publishChunk(id, pieces);
+        bytes memory got = gateway.fetch(id);
+        assert(keccak256(got) == keccak256(bytes.concat(a, b)));
+    }
+
+    function test_publishChunkAnchored_realSizes() public {
+        // two max-size pieces in one tx (195KB chunks arrive like this)
+        bytes32 id = bytes32(uint256(12));
+        bytes[] memory pieces = new bytes[](2);
+        pieces[0] = new bytes(23552);
+        pieces[1] = new bytes(23552);
+        for (uint256 i = 0; i < 23552; i++) {
+            pieces[0][i] = bytes1(uint8(i % 251));
+            pieces[1][i] = bytes1(uint8((i * 7) % 251));
+        }
+        gateway.publishChunkAnchored(id, pieces);
+        bytes memory got = gateway.fetchAnchored(id);
+        assert(got.length == 47104);
+        assert(keccak256(got) == keccak256(bytes.concat(pieces[0], pieces[1])));
+    }
+
+    function test_publishAnchoredPiece_incremental() public {
+        // chunk too big for one tx: append pieces one tx each, 9 x 23552
+        bytes32 id = bytes32(uint256(13));
+        bytes[9] memory parts;
+        for (uint256 p = 0; p < 9; p++) {
+            parts[p] = new bytes(23552);
+            for (uint256 i = 0; i < 23552; i++) parts[p][i] = bytes1(uint8((i + p * 11) % 251));
+        }
+        for (uint256 p = 0; p < 9; p++) gateway.publishAnchoredPiece(id, p, parts[p]);
+        // overwriting an index reverts
+        vm.expectRevert();
+        gateway.publishAnchoredPiece(id, 0, parts[0]);
+        bytes memory got = gateway.fetchAnchored(id);
+        bytes memory want = bytes.concat(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7], parts[8]);
+        assert(got.length == want.length);
+        assert(keccak256(got) == keccak256(want));
+    }
+
+    function test_gas_anchoredVsPerPiece() public {
+        // 4-piece chunk: batched anchored path vs 4 publish calls
+        bytes32 id = bytes32(uint256(10));
+        bytes memory data = new bytes(4000);
+        for (uint256 i = 0; i < 4000; i++) data[i] = bytes1(uint8(i % 251));
+
+        bytes[] memory pieces = new bytes[](4);
+        for (uint256 i = 0; i < 4; i++) {
+            pieces[i] = new bytes(1000);
+            for (uint256 j = 0; j < 1000; j++) pieces[i][j] = data[i * 1000 + j];
+        }
+        uint256 g0 = gasleft();
+        gateway.publishChunkAnchored(id, pieces);
+        uint256 anchoredGas = g0 - gasleft();
+
+        bytes32 id2 = bytes32(uint256(11));
+        uint256 g1 = gasleft();
+        for (uint256 i = 0; i < 4; i++) {
+            bytes32 salt = keccak256(abi.encodePacked(id2, i));
+            gateway.publish(salt, pieces[i]);
+        }
+        uint256 perPieceGas = g1 - gasleft();
+
+        emit GasLog("anchored 4-piece (create, 1 manifest slot)", anchoredGas);
+        emit GasLog("per-piece 4x publish (create2, 4 slots)", perPieceGas);
+        assert(anchoredGas < perPieceGas);
+    }
+}
