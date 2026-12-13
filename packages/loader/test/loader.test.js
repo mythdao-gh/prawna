@@ -145,3 +145,56 @@ test("loadAnchored: verifies root, loads graph, rejects tampered payload", async
     /anchor mismatch|entry .* != requested/
   );
 });
+
+test("O-2: user-supplied chunks resolve through userResolver with hash verification", async () => {
+  // served app imports a module the server never ships
+  const graph = [
+    { path: "lib/usermod.js", source: `export const userVal = 42;`, user: true },
+    { path: "lib/index.js", source: `import { userVal } from "./usermod.js";\nexport const answer = userVal * 2;` },
+  ];
+  const { chunks, userChunks, entry } = assemble(graph, "lib/index.js");
+  assert.equal(Object.keys(chunks).length, 1); // only the entry is served
+  assert.equal(Object.keys(userChunks).length, 1);
+
+  const userId = Object.keys(userChunks)[0];
+  // the anchor manifest commits the user chunk's sha384 (as the publisher does)
+  const digest = await crypto.subtle.digest("SHA-384", new TextEncoder().encode(userChunks[userId]));
+  const integrity = "sha384-" + Buffer.from(new Uint8Array(digest)).toString("base64");
+  const manifest = { format: "prawna-anchor-1", entry, chunks: {} };
+  for (const [id, source] of Object.entries(chunks)) {
+    const d = await crypto.subtle.digest("SHA-384", new TextEncoder().encode(source));
+    manifest.chunks[id] = { integrity: "sha384-" + Buffer.from(new Uint8Array(d)).toString("base64") };
+  }
+  manifest.chunks[userId] = { integrity };
+  const raw = new TextEncoder().encode(JSON.stringify(manifest));
+  const rootDigest = await crypto.subtle.digest("SHA-256", raw);
+  const root = "0x" + [...new Uint8Array(rootDigest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+  // the served store only knows served chunks; the user "inserts a disk"
+  const rootProvider = { async fetchRoot() { return { manifest, raw }; } };
+  const servedProvider = memoryProvider(chunks);
+  let prompted = 0;
+  const userResolver = (id) => {
+    prompted++;
+    if (id !== userId) throw new Error("userResolver: unexpected id");
+    return userChunks[id];
+  };
+
+  const ns = await loadAnchored(entry, rootProvider, root, servedProvider, { userResolver });
+  assert.equal(prompted, 1);
+  assert.equal(ns.answer, 84);
+
+  // tampered user chunk is rejected (wrong bytes inserted)
+  await assert.rejects(
+    () => loadAnchored(entry, rootProvider, root, servedProvider, {
+      userResolver: () => userChunks[userId] + "\n// wrong disk",
+    }),
+    /user chunk .* failed sha384 verification/
+  );
+
+  // without a userResolver the load fails loudly
+  await assert.rejects(
+    () => loadAnchored(entry, rootProvider, root, servedProvider),
+    /unknown chunk|not in manifest|Anchor/
+  );
+});

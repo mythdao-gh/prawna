@@ -61,6 +61,14 @@ that root.
 - **Impact**: arbitrary on-chain cost removed for those chunks — a user can
   carry a multi-MB chunk that costs $0 on-chain (only its 32 B hash in the
   anchor). The "please insert <filename>" flow is the UX hook.
+- **LANDED 2026-12-04 (loader layer)**: `assemble` accepts `user: true`
+  modules — transformed normally (served chunks can import them) but
+  excluded from the served chunk set. The runtime's `load`/`loadAnchored`
+  accept a `userResolver(id)` hook: when the served provider does not know
+  a chunk, the resolver supplies it (the "please insert <filename>" hook);
+  in anchored mode the supplied bytes are sha384-verified against the
+  committed manifest hash before evaluation. UI/prompt integration is the
+  app-side piece, pluggable per deployment.
 - **On-chain kept**: hashes in the anchor manifest; nothing else for those
   chunks.
 - **Cost**: loader complexity (async user prompt inside the synchronous
@@ -213,3 +221,9 @@ ratio leads are the lever before cutting features.
   52,259 gas ($0.087); full anchored chunk set loads. O-6 measured: ~4.4%
   off a 4-piece chunk; 9-piece chunks must publish one piece per tx
   (block gas limit), proven e2e.
+- 2026-12-04: O-2 loader layer landed (user-supplied chunks via the
+  `userResolver` hook with anchored sha384 verification); O-3 confirmed
+  DONE (runtime chain provider is hand-rolled, ethers only off-chain); O-4
+  confirmed DONE (runtime emitted once as shared loader-runtime.js);
+  O-5 transport landed (`publishToStore` + Kubo uploader; pinning-service
+  integration is deployment-side). Remaining O-series: O-7 (distant).

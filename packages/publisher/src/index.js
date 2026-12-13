@@ -198,3 +198,63 @@ export async function setAnchor(gatewayAddress, root, signer, opts = {}) {
     usd: (Number(receipt.gasUsed) * Number(opts.baseFeeGwei ?? 1.005) * 1e9 * ETH_USD) / 1e18,
   };
 }
+
+// ---------------------------------------------------------------------------
+// O-5: distribution — push a chunk set (+ anchored manifest) to a
+// content-addressed store. The loader is store-agnostic (self-verifying:
+// chunk ids are content hashes, manifest carries sha384), so any uploader
+// that can PUT a file works.
+// ---------------------------------------------------------------------------
+
+/**
+ * Upload a chunk set and its anchored manifest.
+ *
+ * @param {object} args
+ * @param {Record<string, string>} args.chunks served chunk sources ({ id: source })
+ * @param {{ manifest: object, raw: Uint8Array, root: string }} args.anchored
+ *   from buildAnchoredManifest
+ * @param {(path: string, bytes: Uint8Array) => Promise<string>} args.upload
+ *   transport: PUTs `bytes` at `path` and returns the store's base URL for
+ *   the file. Provided by the deployment (Kubo HTTP API, pinning service,
+ *   static host, ...). See deployIpfs in this file for the Kubo one.
+ * @returns {{ baseUrl: string, paths: string[] }}
+ */
+export async function publishToStore({ chunks, anchored, upload }) {
+  const paths = ["prawna-manifest.json"];
+  await upload("prawna-manifest.json", anchored.raw);
+  for (const [id, source] of Object.entries(chunks)) {
+    const p = `chunks/${id}.js`;
+    paths.push(p);
+    await upload(p, new TextEncoder().encode(source));
+  }
+  // the manifest is the anchor root's dereferencer: baseUrl + manifest.json
+  // must be fetchable; the root itself is what the chain commits.
+  return { baseUrl: "", paths, root: anchored.root };
+}
+
+/**
+ * O-5 Kubo transport: upload to a local IPFS node via its HTTP RPC and
+ * return the gateway URL. Wrap with `--wrap-with-directory` semantics by
+ * uploading files one by one and returning the last-added CID as the root.
+ * Requires `ipfs daemon` (Kubo); the pin is recursive through the directory
+ * dag. No auth by default (local node).
+ *
+ * @param {{ api?: string, gateway?: string }} opts
+ */
+export function kuboUploader({ api = "http://127.0.0.1:5001/api/v0", gateway = "https://ipfs.io/ipfs" } = {}) {
+  let rootCid = null;
+  const upload = async (path, bytes) => {
+    const form = new FormData();
+    form.append("file", new Blob([bytes]), path);
+    const res = await fetch(`${api}/add?wrap-with-directory=true&quieter=true`, {
+      method: "POST",
+      body: form,
+    });
+    if (!res.ok) throw new Error(`kubo add failed (${res.status}): ${await res.text()}`);
+    const cid = (await res.text()).trim();
+    rootCid = cid; // with wrap-with-directory, each add returns the dir CID
+    return `${gateway}/${cid}/${path}`;
+  };
+  upload.rootCid = () => rootCid;
+  return upload;
+}

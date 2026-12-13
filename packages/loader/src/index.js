@@ -19,6 +19,15 @@ export { load, memoryProvider, bootstrapSource, loadAnchored, sha256Hex } from "
 export function assemble(modules, entry) {
   const byPath = new Map(modules.map((m) => [m.path, m]));
   if (!byPath.has(entry)) throw new Error(`entry not in modules: ${entry}`);
+  // O-2: modules flagged `user: true` are transformed normally (their ids
+  // and signatures are computed identically so served modules can import
+  // them) but are NOT part of the served chunk set — the publisher leaves
+  // them out and only their sha384 hash is committed (in the anchor
+  // manifest). The runtime fetches them through a userResolver at load
+  // time ("please insert <filename>") and verifies integrity before
+  // evaluation.
+  const userPaths = new Set(modules.filter((m) => m.user).map((m) => m.path));
+  if (userPaths.has(entry)) throw new Error(`entry cannot be a user-supplied module: ${entry}`);
 
   // pass 1: transform every module to discover its chunk identifier, using
   // a provisional resolver (identifiers don't depend on signatures)
@@ -70,6 +79,7 @@ export function assemble(modules, entry) {
   // pass's resolver returned identifiers for already-visited deps, so a
   // postorder visit has all dep ids before the dependent is transformed)
   const chunks = {};
+  const userChunks = {}; // O-2: user-supplied, hash-committed, not served
   const signatures = {};
   for (const [path, body] of bodies) {
     const analysis = analyses.get(path);
@@ -83,11 +93,15 @@ export function assemble(modules, entry) {
     const chunk = assembleChunk(body, dedupDeps, signature);
     const id = contentIdentifier(chunk);
     ids.set(path, id);
-    chunks[id] = chunk;
+    if (userPaths.has(path)) {
+      userChunks[id] = chunk;
+    } else {
+      chunks[id] = chunk;
+    }
     signatures[id] = signature;
   }
 
-  return { chunks, entry: ids.get(entry), signatures };
+  return { chunks, userChunks, entry: ids.get(entry), signatures };
 }
 
 /** Chunk wire format: a register call with trailing metadata. */

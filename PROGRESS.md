@@ -3,7 +3,7 @@
 Living document. Append entries at the top of each section as work lands;
 `PLAN.md` holds the approved design and is not edited for status.
 
-Current phase: Phase 5 — One command from app to chain (PROOF LANDED:
+Current phase: O-series (after Phase 5) — One command from app to chain (PROOF LANDED:
 both CSP modes pass in headless Chromium; see below, pending your sign-off
 before Phase 6).
 
@@ -273,6 +273,17 @@ list in the order shown.
 
 ## Gotchas found
 
+- 2026-12-04 (O-series): the loader's two eval forms are NOT the same —
+  chunk SOURCE is compiled as `new Function("__register", "return (" + src + ")")`
+  (a decoder expression), while a compressed body's DECODED OUTPUT is plain
+  statements compiled as `new Function(imports..., src)` (no return
+  wrapper). Routing both through one helper produces
+  "Unexpected token ';'" — caught by the browser test, which is exactly
+  what it is for. Kept as two functions (compileBody / runDecodedBody).
+- 2026-12-04 (O-series): a 9-piece chunk cannot publish in ONE tx
+  (~30M gas > block gas limit) — publishAnchoredPiece ships pieces
+  incrementally, one tx each. Reverted "unexpected empty revert" on Anvil
+  was this, not a contract bug.
 - 2026-12-04 (Phase 5): CLI flag collision — the plugin passed `-o -` to
   BOTH CLIs, but `prawna-min-cli`'s `-o` is `--out-dir` (roll's is
   `--output-file`): the minified bundle was written into a directory
@@ -406,6 +417,10 @@ list in the order shown.
   (thread-local, generation-marked). Parallel annealing tried and reverted
   (40x time for 6% ratio). -O2 on the 535 KB bundle: 382 s → 128.8 s. Ratio
   findings recorded: ~3 KB target met for minimal dApps (18 KB → 1.7 KB).
+- 2026-12-04: O-series landed (O-1 anchor architecture, O-6 publish-path
+  gas, O-2 userResolver loader layer, O-5 store transport; O-3/O-4
+  confirmed done). R-8 unlock: anchor set = 52,259 gas ($0.087), updates
+  anchor-only. Loader regression caught by browser test (two eval forms).
 - 2026-12-04: Phase 5 browser automation landed: SRI loading path
   (loadFromScripts + manifest integrity/deps), EIP-1193 injection bridge,
   both CSP modes passing in Playwright. Fixed CLI `-o` collision, added
