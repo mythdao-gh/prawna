@@ -43,7 +43,11 @@ export function analyzeModule(source) {
   // tokenize just enough to find top-level import/export statements
   const statements = topLevelStatements(source);
   for (const stmt of statements) {
-    const code = stmt.trim();
+    // statements may begin with comment lines (JSDoc etc.) attached by the
+    // statement splitter; strip them so the keyword checks below see the
+    // real statement head (found at scale: Safe's config/constants.js has
+    // comment-preceded `export const` declarations)
+    const code = stripLeadingComments(stmt.trim());
     if (code.startsWith("import ")) {
       imports.push(parseImport(code));
     } else if (code.startsWith("import(")) {
@@ -57,6 +61,24 @@ export function analyzeModule(source) {
     }
   }
   return { imports, exports: exports_, locals, importLocalNames };
+}
+
+/** Drop leading // and /* ... *\/ comment lines so statement-head checks work. */
+function stripLeadingComments(code) {
+  let s = code;
+  for (;;) {
+    if (s.startsWith("//")) {
+      const nl = s.indexOf("\n");
+      if (nl === -1) return "";
+      s = s.slice(nl + 1).trimStart();
+    } else if (s.startsWith("/*")) {
+      const end = s.indexOf("*/");
+      if (end === -1) return "";
+      s = s.slice(end + 2).trimStart();
+    } else {
+      return s;
+    }
+  }
 }
 
 function parseImport(stmt) {
@@ -119,7 +141,7 @@ function parseExport(stmt) {
   // export default <expr|function|class>
   m = stmt.match(/^export\s+default\s+(.*)$/s);
   if (m) {
-    const expr = m[1].trim();
+    const expr = m[1].trim().replace(/;+\s*$/, "");
     const fn = expr.match(/^(?:async\s+)?function\s+([\w$]+)/) || expr.match(/^class\s+([\w$]+)/);
     if (fn) return [{ exported: "default", local: fn[1], declDefault: true }];
     return [{ exported: "default", expr }];
@@ -140,8 +162,28 @@ function topLevelStatements(source) {
   let depth = 0;
   let start = 0;
   let inStr = null;
+  let inComment = null; // "//" or "/*" while inside a comment
   for (let i = 0; i < source.length; i++) {
     const c = source[i];
+    if (inComment) {
+      if (inComment === "//") {
+        if (c === "\n") inComment = null;
+      } else if (c === "*" && source[i + 1] === "/") {
+        inComment = null;
+        i++;
+      }
+      continue;
+    }
+    if (!inStr && c === "/" && source[i + 1] === "/") {
+      inComment = "//";
+      i++;
+      continue;
+    }
+    if (!inStr && c === "/" && source[i + 1] === "*") {
+      inComment = "/*";
+      i++;
+      continue;
+    }
     if (inStr) {
       if (c === "\\") i++;
       else if (c === inStr) inStr = null;
@@ -191,7 +233,9 @@ export function transformModule(source, resolver) {
   }
 
   for (const stmt of statements) {
-    const code = stmt.trim();
+    // strip leading comments (see analyzeModule) but rewrite the ORIGINAL
+    // stmt — only the head-check needs the bare statement
+    const code = stripLeadingComments(stmt.trim());
     if (code.startsWith("import ")) {
       // handled above; namespace imports need a local binding
       continue;
@@ -300,6 +344,20 @@ function rewriteIdentifiers(stmt, importNs, importBindings) {
   for (const [local, ref] of importBindings) {
     replacements.set(local, `__import(${JSON.stringify(ref.id)})[${JSON.stringify(ref.imported)}]`);
   }
+  // `new <imported-binding>(...)`: the constructor must be the imported
+  // binding ITSELF, but the replacement turns it into a member of a call
+  // result — and `new e(id).C()` parses as `new (e(id))` then `.C()`, i.e.
+  // it constructs the __import function (found at scale: Safe's
+  // observability factory does `new DatadogProvider()`). Pre-mask with
+  // parens so `new` binds to the member expression.
+  for (const [local, replacement] of replacements) {
+    const newRe = new RegExp(`\\bnew\\s+${escapeRe(local)}\\b`, "g");
+    working = working.replace(newRe, () => {
+      const token = `\u0000MASK${masks.length}\u0000`;
+      masks.push(`(${replacement})`);
+      return `new ${token}`;
+    });
+  }
   let out = working;
   if (replacements.size > 0) {
     const words = [...replacements.keys()].sort((a, b) => b.length - a.length);
@@ -310,7 +368,22 @@ function rewriteIdentifiers(stmt, importNs, importBindings) {
     let m;
     while ((m = strRe.exec(out))) {
       parts.push([out.slice(last, m.index), false]);
-      parts.push([m[0], true]);
+      const raw = m[0];
+      if (raw[0] === "`") {
+        // template ${...} interpolations are code and must be rewritten
+        // (found at scale: Safe builds URLs via `${HELP_CENTER_URL}/...`)
+        let tLast = 0;
+        const interpRe = /\$\{(?:[^{}]|\{[^{}]*\})*\}/g;
+        let im;
+        while ((im = interpRe.exec(raw))) {
+          parts.push([raw.slice(tLast, im.index), true]);
+          parts.push([im[0], false]);
+          tLast = im.index + im[0].length;
+        }
+        parts.push([raw.slice(tLast), true]);
+      } else {
+        parts.push([raw, true]);
+      }
       last = m.index + m[0].length;
     }
     parts.push([out.slice(last), false]);

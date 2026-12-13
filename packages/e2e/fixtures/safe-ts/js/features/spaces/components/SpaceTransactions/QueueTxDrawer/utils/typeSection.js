@@ -1,0 +1,216 @@
+import { Operation } from "../../../../../../@safe-global/store/gateway/types.js";
+import { TypeSectionKind } from "../../../../../../@safe-global/views/features/spaces/components/QueueTxDrawer/variants/types.js";
+import { formatDateTime } from "../../../../../../@safe-global/utils/utils/date.js";
+import { safeFormatUnits } from "../../../../../../@safe-global/utils/utils/formatters.js";
+import { formatAmount } from "../../../../../../@safe-global/utils/utils/formatNumber.js";
+import { isCustomTxInfo, isMultiSendTxInfo, isOrderTxInfo, isSwapOrderTxInfo, isTwapOrderTxInfo } from "../../../../../../utils/transaction-guards.js";
+import { getActionCount, getOrderLabel } from "../../utils.js";
+import { hasOwnSection } from "./summary.js";
+import { formatTokenAmount, LOADING, nativeValue, text, UNAVAILABLE } from "./format.js";
+/** A multiSend's calls, from the decoded call data; undefined when the gateway couldn't decode it */
+export const getMultiSendCalls = (txData) => {
+	const decoded = txData?.dataDecoded?.parameters?.[0]?.valueDecoded;
+	return Array.isArray(decoded) ? decoded : undefined;
+};
+const formatParameter = (value) => Array.isArray(value) ? `[${value.join(", ")}]` : value;
+/** The decoded arguments of a call, one row each */
+const toParameterRows = (parameters) => (parameters ?? []).map((parameter, index) => ({
+	id: `parameter-${index}`,
+	label: parameter.name || parameter.type,
+	value: {
+		kind: "mono",
+		text: formatParameter(parameter.value)
+	}
+}));
+const getCallMethod = (call) => {
+	const isTransfer = !call.data || call.data === "0x";
+	return call.dataDecoded?.method ?? (isTransfer ? "Native transfer" : "Unknown method");
+};
+const getCallTarget = (call, txData) => {
+	const known = txData.addressInfoIndex?.[call.to];
+	return {
+		address: call.to,
+		name: known?.name ?? undefined,
+		logoUri: known?.logoUri ?? undefined
+	};
+};
+const toBatchActions = (calls, txData, native) => calls.map((call, index) => ({
+	id: String(index),
+	method: getCallMethod(call),
+	to: getCallTarget(call, txData),
+	value: nativeValue(call.value, native),
+	parameters: toParameterRows(call.dataDecoded?.parameters)
+}));
+const getBatchActions = (source, native, failed) => {
+	if (source.detailsLoading) return { state: "loading" };
+	const txData = source.details?.txData;
+	if (!txData) return failed ? { state: "error" } : {
+		state: "ready",
+		items: []
+	};
+	const calls = getMultiSendCalls(txData);
+	return {
+		state: "ready",
+		items: calls ? toBatchActions(calls, txData, native) : []
+	};
+};
+const getOperationRow = (txData) => {
+	if (txData?.operation !== Operation.DELEGATE) return [];
+	return [{
+		label: "Operation",
+		value: txData.trustedDelegateCallTarget ? {
+			kind: "badge",
+			text: "Delegate call",
+			variant: "outline"
+		} : {
+			kind: "badge",
+			text: "Unexpected delegate call",
+			variant: "warning"
+		}
+	}];
+};
+/** "1 WETH = 3,120.5 USDC", from the order's amounts; undefined when an amount is zero */
+export const getOrderPrice = (info) => {
+	const sell = Number(safeFormatUnits(info.sellAmount, info.sellToken.decimals));
+	const buy = Number(safeFormatUnits(info.buyAmount, info.buyToken.decimals));
+	if (!sell || !buy || !Number.isFinite(sell) || !Number.isFinite(buy)) return undefined;
+	return `1 ${info.sellToken.symbol} = ${formatAmount(buy / sell)} ${info.buyToken.symbol}`;
+};
+const ORDER_STATUSES = {
+	presignaturePending: "Open",
+	open: "Open",
+	fulfilled: "Filled",
+	cancelled: "Cancelled",
+	expired: "Expired",
+	unknown: "Unknown"
+};
+const hasFilledSome = (info) => {
+	try {
+		return BigInt(info.executedSellAmount ?? "0") > 0n;
+	} catch {
+		return false;
+	}
+};
+/** The order's status, partly filled when an open order has already sold some: it matches the Filled row */
+const getOrderStatus = (info) => info.status === "open" && hasFilledSome(info) ? "Partly filled" : ORDER_STATUSES[info.status] ?? ORDER_STATUSES.unknown;
+/** What the order has filled, from the gateway's executed amounts; unavailable where it leaves them out */
+const getFillRows = (info) => {
+	const { executedSellAmount, executedBuyAmount, executedFee } = info;
+	const filled = executedSellAmount != null && executedBuyAmount != null ? text(`${formatTokenAmount(executedSellAmount, info.sellToken)} → ${formatTokenAmount(executedBuyAmount, info.buyToken)}`) : UNAVAILABLE;
+	return [
+		{
+			label: "Filled",
+			value: filled
+		},
+		(
+		// Nothing in the order reports its surplus
+		{
+			label: "Surplus",
+			value: UNAVAILABLE
+		}),
+		{
+			label: "Total fees",
+			value: executedFee != null ? text(formatTokenAmount(executedFee, info.executedFeeToken)) : UNAVAILABLE
+		}
+	];
+};
+const getSwapRows = (info, expired) => {
+	const price = getOrderPrice(info);
+	const isMarket = isSwapOrderTxInfo(info) && info.orderClass === "market";
+	return [
+		{
+			label: "Order",
+			value: text(getOrderLabel(info))
+		},
+		...price ? [{
+			label: isMarket ? "Price" : "Limit price",
+			value: text(price)
+		}] : [],
+		{
+			label: "Expiry",
+			value: text(formatDateTime(info.validUntil * 1e3))
+		},
+		{
+			label: "Status",
+			value: expired ? text("Expired", "warning") : text(getOrderStatus(info))
+		},
+		...isTwapOrderTxInfo(info) ? [{
+			label: "Parts",
+			value: text(info.numberOfParts)
+		}] : [],
+		{
+			label: "Via",
+			value: text("CoW Protocol")
+		},
+		...getFillRows(info),
+		...isSwapOrderTxInfo(info) ? [{
+			label: "Order ID",
+			value: {
+				kind: "mono",
+				text: info.uid
+			}
+		}] : []
+	];
+};
+/** The section after Security: Batch, Swap order or Contract call, or none for the types that fit in Summary */
+export const getTypeSection = (source, { native, expired, detailsError }) => {
+	const { txInfo } = source.tx;
+	if (!hasOwnSection(source.tx)) return { kind: TypeSectionKind.NONE };
+	if (isOrderTxInfo(txInfo)) {
+		return {
+			kind: TypeSectionKind.SWAP_ORDER,
+			expired,
+			rows: getSwapRows(txInfo, expired)
+		};
+	}
+	if (isMultiSendTxInfo(txInfo)) return getBatchSection(source, txInfo, native, detailsError);
+	if (!isCustomTxInfo(txInfo)) return { kind: TypeSectionKind.NONE };
+	return getContractCallSection(source, txInfo, native);
+};
+const getBatchSection = (source, txInfo, native, detailsError) => ({
+	kind: TypeSectionKind.BATCH,
+	summary: getActionCount(txInfo.actionCount),
+	rows: [
+		...getOperationRow(source.details?.txData),
+		{
+			label: "Call",
+			value: {
+				kind: "code",
+				method: "multiSend",
+				target: txInfo.to.name ?? undefined
+			}
+		},
+		{
+			label: "Total value",
+			value: nativeValue(txInfo.value, native)
+		}
+	],
+	actions: getBatchActions(source, native, detailsError)
+});
+const getContractCallSection = (source, txInfo, native) => ({
+	kind: TypeSectionKind.CONTRACT_CALL,
+	rows: [
+		...getOperationRow(source.details?.txData),
+		{
+			label: "Method",
+			value: {
+				kind: "code",
+				method: txInfo.methodName ?? "Unknown method"
+			}
+		},
+		{
+			label: "Value",
+			value: nativeValue(txInfo.value, native)
+		},
+		(
+		// The gateway says nothing that tells a verified contract apart; a name can be anyone's
+		{
+			label: "Contract verification",
+			value: UNAVAILABLE
+		}),
+		...source.detailsLoading ? [{
+			label: "Arguments",
+			value: LOADING
+		}] : toParameterRows(source.details?.txData?.dataDecoded?.parameters)
+	]
+});

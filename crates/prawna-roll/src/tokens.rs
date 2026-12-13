@@ -20,6 +20,7 @@ pub enum TokenType {
     Punctuator,
     WhiteSpace,
     LineTerminatorSequence,
+    PrivateIdentifier,
     Invalid,
 }
 
@@ -310,10 +311,17 @@ impl<'a> Scanner<'a> {
         {
             return Some((start + 2, "?."));
         }
-        // compound groups, longest first
-        let s4 = self.slice(start, (start + 4).min(self.len()));
-        let s3 = &s4[..s4.len().min(3)];
-        let s2 = &s4[..s4.len().min(2)];
+        // compound groups, longest first. Slice by UTF-16 code units then
+        // compare on those units (a code-unit cut can land inside a
+        // multi-byte char — found at scale on Safe's `–` in a comment), so
+        // the string slices below are unit-based, not byte-based.
+        let take = |n: usize| -> String {
+            let end = (start + n).min(self.len());
+            self.slice(start, end)
+        };
+        let s4 = take(4);
+        let s3: String = s4.chars().take(3).collect();
+        let s2: String = s4.chars().take(2).collect();
         // 4-char: >>>=
         if s4 == ">>>=" {
             return Some((start + 4, ">>>="));
@@ -902,7 +910,35 @@ impl<'a> Scanner<'a> {
                     }
                 }
                 // fall through to whitespace etc.
+            // private identifier (#name) — upstream js-tokens matches these
+            // (PrivateIdentifier); the prawna-min minifier emits class
+            // private methods, so the packer must lex them (found at scale)
+            if self.ch(start) == b'#' as u16 {
+                let mut end = start + 1;
+                while end < self.units.len() {
+                    let (cp, w) = self.cp(end);
+                    if end > start + 1 && is_id_continue_cp(cp) {
+                        end += w;
+                    } else if end == start + 1 && is_id_start_cp(cp) {
+                        end += w;
+                    } else {
+                        break;
+                    }
+                }
+                if end > start + 1 {
+                    let value = self.slice(start, end);
+                    self.pos = end;
+                    self.last_significant_token = value.clone();
+                    self.postfix_inc_dec = true;
+                    return Some(Token {
+                        ty: TokenType::PrivateIdentifier,
+                        value,
+                        closed: None,
+                    });
+                }
             }
+            }
+
             _ => {}
         }
 

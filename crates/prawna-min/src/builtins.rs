@@ -465,6 +465,10 @@ const BUILTINS: &[&str] = &[
     "undefined",
     "symbol",
     "bigint",
+    // --- Prawna loader chunk wire format (register-call metadata) ---
+    "deps", "signature",
+    // --- Host environment objects (never rename their props) ---
+    "env", "import", "meta", "versions", "platform", "argv", "pid", "cwd",
     // --- Additional browser/bundler runtime surface ---
     // MutationObserver / DOM observers
     "observe",

@@ -1,0 +1,49 @@
+import { AppRoutes } from "../config/routes.js";
+import { useIsSpaceRoute } from "./useIsSpaceRoute.js";
+import { usePathname } from "../stubs/next.js";
+import { useRouter } from "../stubs/next.js";
+import { useEffect, useState } from "../stubs/react.js";
+const NO_SIDEBAR_ROUTES = [
+	AppRoutes.share.safeApp,
+	AppRoutes.newSafe.create,
+	AppRoutes.newSafe.load,
+	AppRoutes.index,
+	AppRoutes.welcome.index,
+	AppRoutes.welcome.accounts,
+	AppRoutes.welcome.spaces,
+	AppRoutes.welcome.createSpace,
+	AppRoutes.welcome.plan,
+	AppRoutes.welcome.selectSafes,
+	AppRoutes.welcome.inviteMembers,
+	AppRoutes.welcome.survey,
+	AppRoutes.imprint,
+	AppRoutes.cookie,
+	AppRoutes.licenses,
+	AppRoutes.spaces.index
+];
+const TOGGLE_SIDEBAR_ROUTES = [AppRoutes.apps.open];
+/**
+* Returns a boolean tuple indicating if the current route should display the sidebar and if the sidebar can be toggled
+* @param pathname Optional server-side pathname to check against
+* @returns A tuple with the first value indicating if the sidebar should be displayed and the second value indicating if the sidebar can be toggled
+*/
+export function useIsSidebarRoute(pathname) {
+	const router = useRouter();
+	const clientPathname = usePathname();
+	const isSpaceRoute = useIsSpaceRoute();
+	const route = pathname || clientPathname || "";
+	const sidebarQuery = router.query.sidebar === "true";
+	const noSidebarRoute = NO_SIDEBAR_ROUTES.includes(route) && !sidebarQuery;
+	const toggledSidebar = TOGGLE_SIDEBAR_ROUTES.includes(route) && !sidebarQuery;
+	const [isSidebarRoute, setIsSidebarRoute] = useState(!noSidebarRoute);
+	useEffect(() => {
+		if (!router.isReady) return;
+		setIsSidebarRoute(!!router.query.safe && !noSidebarRoute);
+	}, [
+		router.isReady,
+		router.query.safe,
+		noSidebarRoute
+	]);
+	const displaySidebar = isSidebarRoute || isSpaceRoute;
+	return [displaySidebar, toggledSidebar];
+}

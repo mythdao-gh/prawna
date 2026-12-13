@@ -1,0 +1,13 @@
+import { useCurrentChain } from "./useChains.js";
+import { ZERO_ADDRESS } from "../@safe-global/utils/utils/constants.js";
+export const useNativeTokenInfo = () => {
+	const chain = useCurrentChain();
+	return {
+		type: "NATIVE_TOKEN",
+		address: ZERO_ADDRESS,
+		symbol: chain?.nativeCurrency.symbol ?? "ETH",
+		decimals: chain?.nativeCurrency.decimals ?? 18,
+		logoUri: chain?.nativeCurrency.logoUri ?? "",
+		name: chain?.nativeCurrency.name ?? "Ether"
+	};
+};

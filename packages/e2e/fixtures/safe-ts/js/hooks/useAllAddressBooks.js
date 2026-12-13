@@ -1,0 +1,167 @@
+import { useAppSelector } from "../store/index.js";
+import { selectAddressBookByChain, selectAllAddressBooks } from "../store/addressBookSlice.js";
+import { sameAddress } from "../@safe-global/utils/utils/addresses.js";
+import { useCallback, useMemo } from "../stubs/react.js";
+import useChainId from "./useChainId.js";
+import useGetSpaceAddressBook from "../features/spaces/public/hooks/useGetSpaceAddressBook.js";
+import { useAddressBookSource } from "../components/common/AddressBookSourceProvider.js";
+export let ContactSource = /* @__PURE__ */ function(ContactSource) {
+	ContactSource["space"] = "space";
+	ContactSource["local"] = "local";
+	return ContactSource;
+}({});
+const mapLocalToContacts = (addressBook, chainId) => {
+	return Object.entries(addressBook).map(([address, name]) => ({
+		name,
+		address,
+		chainIds: [chainId],
+		tagIds: [],
+		createdBy: "",
+		createdByUserId: 0,
+		lastUpdatedBy: "",
+		lastUpdatedByUserId: 0,
+		createdAt: "",
+		updatedAt: "",
+		source: ContactSource.local
+	}));
+};
+const mapSpaceToContacts = (addressBook) => {
+	if (!addressBook) return [];
+	return addressBook.map((entry) => ({
+		...entry,
+		source: ContactSource.space
+	}));
+};
+const addressBookKey = (address, chainId) => `${chainId}:${typeof address === "string" ? address.toLowerCase() : address}`;
+// Hoisted `function` (not a `const` arrow) on purpose: this hook sits in the myAccounts ↔ spaces
+// barrel import cycle, and webpack's React Refresh reads every export at module-eval time. A
+// `const` binding read mid-cycle throws a TDZ "Cannot access before initialization" and crashes
+// Storybook; a hoisted function is readable while its module is still initializing.
+export function useMergedAddressBooks(chainId) {
+	const fallbackChainId = useChainId();
+	const actualChainId = chainId ?? fallbackChainId;
+	const spaceAddressBook = useGetSpaceAddressBook();
+	const localAddressBook = useAppSelector((state) => selectAddressBookByChain(state, actualChainId));
+	return useMemo(() => {
+		const byKeyMerged = new Map();
+		const byKeySpace = new Map();
+		const byKeyLocal = new Map();
+		const spaceContacts = mapSpaceToContacts(spaceAddressBook);
+		const localContacts = mapLocalToContacts(localAddressBook, actualChainId);
+		// Priority 1: Space contacts (highest)
+		for (const spaceContact of spaceContacts) {
+			for (const chainId of spaceContact.chainIds) {
+				const key = addressBookKey(spaceContact.address, chainId);
+				byKeySpace.set(key, {
+					...spaceContact,
+					chainIds: [chainId]
+				});
+				byKeyMerged.set(key, {
+					...spaceContact,
+					chainIds: [chainId]
+				});
+			}
+		}
+		// Priority 2: Local contacts (lowest)
+		for (const localContact of localContacts) {
+			const key = addressBookKey(localContact.address, actualChainId);
+			byKeyLocal.set(key, localContact);
+			if (!byKeyMerged.has(key)) {
+				byKeyMerged.set(key, localContact);
+			}
+		}
+		// Build list: space + non-duplicate local
+		const filteredLocal = localContacts.filter((local) => !spaceContacts.some((space) => sameAddress(space.address, local.address) && space.chainIds.includes(actualChainId)));
+		const list = [...spaceContacts, ...filteredLocal];
+		const get = (address, chainId) => byKeyMerged.get(addressBookKey(address, chainId));
+		const has = (address, chainId) => byKeyMerged.has(addressBookKey(address, chainId));
+		const getFromSpace = (address, cid) => byKeySpace.get(addressBookKey(address, cid));
+		const getFromLocal = (address, cid) => byKeyLocal.get(addressBookKey(address, cid));
+		return {
+			list,
+			get,
+			has,
+			getFromSpace,
+			getFromLocal
+		};
+	}, [
+		actualChainId,
+		localAddressBook,
+		spaceAddressBook
+	]);
+}
+/**
+* Return a name for the given address and chainId either
+* from the local address book or from a space address book
+* @param address
+* @param chainId
+*/
+export const useAddressBookItem = (address, chainId) => {
+	const { get, getFromLocal } = useMergedAddressBooks(chainId);
+	const source = useAddressBookSource();
+	return useMemo(() => {
+		if (!chainId) return undefined;
+		if (source === "localOnly") {
+			return getFromLocal(address, chainId);
+		}
+		if (source === "merged") {
+			return get(address, chainId);
+		}
+		if (source === "spaceOnly") {
+			const item = get(address, chainId);
+			return item?.source === ContactSource.space ? item : undefined;
+		}
+		return undefined;
+	}, [
+		chainId,
+		source,
+		getFromLocal,
+		address,
+		get
+	]);
+};
+/**
+* Returns a source-aware resolver for safe display names, mirroring {@link useSafeDisplayName}
+* (`preferredName > address book`) but usable across many addresses without a hook per item.
+*
+* Use this only to resolve names in bulk inside a loop / filter / sort (e.g. the account dropdown
+* search) — the visible name often comes from the address book, not the safe's own `name`, so
+* filtering the raw name misses those safes. For a single name in a component use the lighter
+* {@link useSafeDisplayName} instead.
+*
+* Keep the source priority below in sync with {@link useSafeDisplayName}/{@link useAddressBookItem}:
+* this is the array-friendly twin of that per-item hook, so the two must resolve names identically.
+*/
+export const useSafeNameResolver = () => {
+	const { get } = useMergedAddressBooks();
+	const allLocal = useAppSelector(selectAllAddressBooks);
+	const source = useAddressBookSource();
+	// Flatten every chain's local book into a lowercased lookup so names on chains other than the
+	// currently-loaded one still resolve (the merged map only carries the current chain's locals).
+	const localByKey = useMemo(() => {
+		const map = new Map();
+		for (const [cid, book] of Object.entries(allLocal)) {
+			for (const [addr, name] of Object.entries(book)) {
+				map.set(addressBookKey(addr, cid), name);
+			}
+		}
+		return map;
+	}, [allLocal]);
+	return useCallback((address, chainId, preferredName) => {
+		if (preferredName) return preferredName;
+		if (!chainId) return "";
+		const localName = localByKey.get(addressBookKey(address, chainId));
+		if (source === "localOnly") return localName ?? "";
+		const item = get(address, chainId);
+		if (source === "spaceOnly") return item?.source === ContactSource.space ? item.name ?? "" : "";
+		// merged: space (cross-chain) takes priority, then any chain's local
+		return item?.name ?? localName ?? "";
+	}, [
+		get,
+		source,
+		localByKey
+	]);
+};
+// Returns all local address books
+const useAllAddressBooks = () => useAppSelector(selectAllAddressBooks);
+export default useAllAddressBooks;

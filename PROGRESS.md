@@ -3,7 +3,7 @@
 Living document. Append entries at the top of each section as work lands;
 `PLAN.md` holds the approved design and is not edited for status.
 
-Current phase: O-series (after Phase 5) — One command from app to chain (PROOF LANDED:
+Current phase: Phase 6 — It holds at scale (PROOF LANDED, gas targets miss as expected) — One command from app to chain (PROOF LANDED:
 both CSP modes pass in headless Chromium; see below, pending your sign-off
 before Phase 6).
 
@@ -23,7 +23,7 @@ before Phase 6).
 | 3 The loader runs a graph off-chain | proof landed | see below |
 | 4 The Gateway serves a chunk on a Base fork | proof landed, targets MISS | see below |
 | 5 One command from app to chain | proof landed | see below |
-| 6 It holds at scale | not started | — |
+| 6 It holds at scale | proof landed | see below |
 
 ## Phase 1 proof (2026-12-01)
 
@@ -146,6 +146,35 @@ past a few KB. Options:
 Recommendation: option 1 (gateway = anchor + bootstrap, payload on IPFS),
 keeping the code-chunk path for the bootstrap and small chunks. Awaiting
 your call.
+
+## Phase 6 proof (2026-12-13)
+
+`pnpm test:scale` (packages/e2e/scale-test.mjs) — the whole pipeline at
+scale on two fixtures, 1837 + 954 real modules:
+
+- **Fixture A — Safe web client TS slice** (D-3, pinned commit
+  27395349689750728182021b5fa7502f24aee7f0, GPL-3.0 — see
+  fixtures/safe-ts/NOTICE.md): 1837 modules / 3.30 MB of vendored
+  production TypeScript (type-stripped by oxc, aliases resolved,
+  npm-external stubs). assemble -> 19 content-addressed chunks ->
+  prawna-min (43.0%) -> full graph LOADS -> Roadroller -O0 sample
+  (36 KB -> 29 KB, 80.0% at -O0 on real code).
+- **Fixture B — generated 1.54 MB app** (954 modules, testless per
+  PLAN.md): assemble (2.57 MB) -> prawna-min (71.7%) -> load with
+  BEHAVIORAL ASSERTION (chained value verified) -> Roadroller -O0 on ALL
+  chunks: 1.84 MB -> 0.99 MB (53.6%), 34.6s. On-chain deploy cost at
+  measured 209 gas/B: ~$344 (targets MISS as expected — O-1 anchor mode
+  is the recorded fix, proven in the fork e2e).
+
+Phase 6 proof: pipeline holds at scale. R-8 targets miss at this size by
+design of the test (full-on-chain storage); the anchor path meets them.
+
+Three real pipeline bugs found and fixed at scale (see gotchas): loader
+transform comment handling, `new <imported-binding>()` semantics, and
+two Roadroller-port lexer gaps (private names, non-ASCII punctuation).
+Also: prawna-min now reserves the register-call contract names from the
+mangler, and the property waterfall never rewrites cross-chunk namespace
+reads (`__import(id).Prop` chains).
 
 ## Phase 5 proof (2026-12-04)
 
@@ -273,6 +302,33 @@ list in the order shown.
 
 ## Gotchas found
 
+- 2026-12-13 (Phase 6): the loader transform silently mis-parsed
+  comment-preceded statements at scale — Safe's sources are full of
+  JSDoc blocks, and topLevelStatements split on `;` INSIDE comments,
+  producing chunks with raw `export` in function bodies (SyntaxError at
+  minify). Fixed: comment-aware statement splitting + leading-comment
+  stripping before statement-head checks.
+- 2026-12-13 (Phase 6): `new <imported-binding>()` — replacing an
+  imported binding with `__import(id).Prop` changes `new`'s binding:
+  `new e(id).C()` constructs `e(id)` itself, NOT `e(id).C`. The
+  transform now emits `new (__import(id).Prop)()`. Found via Safe's
+  observability factory; JS precedence, not minifier behavior.
+- 2026-12-13 (Phase 6): template literal `${...}` interpolations are
+  CODE — masking the whole template as a string skipped import-binding
+  rewrites inside them (Safe builds URLs via `${HELP_CENTER_URL}/...`).
+- 2026-12-13 (Phase 6): per-chunk minify needs cross-chunk protocol
+  discipline: the mangler must RESERVE `__import/__export/__reexportAll`
+  (renaming the register-call params desyncs the chunk protocol), and the
+  property waterfall must NEVER rewrite reads rooted at `__import(...)`
+  (the exporter publishes under original names; renaming the importer's
+  read desyncs the pair).
+- 2026-12-13 (Phase 6): two Roadroller-port lexer gaps surfaced only on
+  real code: class private names (`#init`, emitted by minified unused
+  methods) were Invalid tokens, and a UTF-16 unit-cut landed inside a
+  multi-byte char (`–` in a comment) panicking slice(). Both fixed;
+  upstream js-tokens supports private identifiers.
+- 2026-12-13 (Phase 6): dollar math — gas * feeGwei * 1e-9 * ETH_USD; an
+  earlier expression divided by 1e18 as well, printing $0.00 for $344.
 - 2026-12-04 (O-series): the loader's two eval forms are NOT the same —
   chunk SOURCE is compiled as `new Function("__register", "return (" + src + ")")`
   (a decoder expression), while a compressed body's DECODED OUTPUT is plain
@@ -417,6 +473,13 @@ list in the order shown.
   (thread-local, generation-marked). Parallel annealing tried and reverted
   (40x time for 6% ratio). -O2 on the 535 KB bundle: 382 s → 128.8 s. Ratio
   findings recorded: ~3 KB target met for minimal dApps (18 KB → 1.7 KB).
+- 2026-12-13: Phase 6 landed — scale proof on the Safe TS slice (1837
+  modules, 3.3MB) + generated 1.54MB behavioral app; pipeline green
+  end-to-end; R-8 miss at scale recorded as by-design (anchor mode is the
+  fix). Loader transform hardened (comments, new-expressions, template
+  interpolations), prawna-min cross-chunk protocol (mangler reserved
+  names, import-rooted property reads never rewritten), prawna-roll lexer
+  (private names, char-boundary-safe punctuator matching).
 - 2026-12-04: O-series landed (O-1 anchor architecture, O-6 publish-path
   gas, O-2 userResolver loader layer, O-5 store transport; O-3/O-4
   confirmed done). R-8 unlock: anchor set = 52,259 gas ($0.087), updates

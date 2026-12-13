@@ -1,0 +1,36 @@
+import { getRecoveryDelayModifiers } from "../../services/delay-modifier.js";
+import useAsync from "../../../../@safe-global/utils/hooks/useAsync.js";
+import useSafeInfo from "../../../../hooks/useSafeInfo.js";
+import { useWeb3ReadOnly } from "../../../../hooks/wallets/web3ReadOnly.js";
+// NOTE: Import directly from deployments file (not barrel) to avoid circular dependency
+import { getDeployedSpendingLimitModuleAddress } from "../../../spending-limits/public/services/spendingLimitDeployments.js";
+import { useIsRecoverySupported } from "../../public/hooks/useIsRecoverySupported.js";
+function isOnlySpendingLimitEnabled(chainId, modules) {
+	if (modules && modules.length > 1) return false;
+	const spendingLimit = getDeployedSpendingLimitModuleAddress(chainId, modules);
+	return !!spendingLimit;
+}
+export function useRecoveryDelayModifiers() {
+	const supportsRecovery = useIsRecoverySupported();
+	const web3ReadOnly = useWeb3ReadOnly();
+	const { safe, safeAddress } = useSafeInfo();
+	return useAsync(
+		() => {
+			// Don't fetch if only spending limit module is enabled
+			if (supportsRecovery && web3ReadOnly && safe.modules && safe.modules.length > 0 && !isOnlySpendingLimitEnabled(safe.chainId, safe.modules)) {
+				return getRecoveryDelayModifiers(safe.chainId, safe.modules, web3ReadOnly);
+			}
+		},
+		// Only fetch delay modifiers again if the chain or enabled modules of current Safe changes
+		// Need to check length of modules array to prevent new request every time Safe info polls
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+		[
+			safeAddress,
+			safe.chainId,
+			safe.modules?.length,
+			web3ReadOnly,
+			supportsRecovery
+		],
+		false
+	);
+}

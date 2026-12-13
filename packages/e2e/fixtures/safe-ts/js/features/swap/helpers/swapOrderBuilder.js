@@ -1,0 +1,64 @@
+import { Builder } from "../../../tests/Builder.js";
+import { faker } from "../../../stubs/@faker-js__faker.js";
+// Seed faker for deterministic values in stories/tests
+faker.seed(42);
+export function appDataBuilder(orderClass = "limit") {
+	return Builder.new().with({
+		appCode: "Safe Wallet Swaps",
+		metadata: {
+			orderClass: { orderClass },
+			partnerFee: {
+				bps: 50,
+				recipient: "0x0B00b3227A5F3df3484f03990A87e02EbaD2F888"
+			},
+			quote: { slippageBips: 50 },
+			widget: {
+				appCode: "CoW Swap-SafeApp",
+				environment: "production"
+			}
+		},
+		version: "1.1.0"
+	});
+}
+export function orderTokenBuilder() {
+	return Builder.new().with({
+		address: faker.finance.ethereumAddress(),
+		decimals: faker.number.int({ max: 18 }),
+		logoUri: "https://safe-transaction-assets.staging.5afe.dev/tokens/logos/0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14.png",
+		name: faker.finance.currencyName(),
+		symbol: faker.finance.currencyCode(),
+		trusted: faker.datatype.boolean()
+	});
+}
+// create a builder for SwapOrderConfirmationView
+export function swapOrderConfirmationViewBuilder() {
+	const ownerAndReceiver = faker.finance.ethereumAddress();
+	return Builder.new().with({
+		type: "SwapOrder",
+		uid: faker.string.uuid(),
+		kind: faker.helpers.arrayElement(["buy", "sell"]),
+		orderClass: faker.helpers.arrayElement([
+			"limit",
+			"market",
+			"liquidity"
+		]),
+		validUntil: faker.date.future().getTime(),
+		status: faker.helpers.arrayElement([
+			"presignaturePending",
+			"open",
+			"cancelled",
+			"fulfilled",
+			"expired"
+		]),
+		sellToken: orderTokenBuilder().build(),
+		buyToken: orderTokenBuilder().build(),
+		sellAmount: faker.string.numeric(),
+		buyAmount: faker.string.numeric(),
+		executedSellAmount: faker.string.numeric(),
+		executedBuyAmount: faker.string.numeric(),
+		receiver: ownerAndReceiver,
+		owner: ownerAndReceiver,
+		explorerUrl: "https://explorer.cow.fi/orders/0x03a5d561ad2452d719a0d075573f4bed68217c696b52f151122c30e3e4426f1b05e6b5eb1d0e6aabab082057d5bb91f2ee6d11be66223d88",
+		fullAppData: appDataBuilder().build()
+	});
+}

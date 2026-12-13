@@ -1,0 +1,27 @@
+import { useCallback } from "../../../../../../stubs/react.js";
+import { sameAddress } from "../../../../../../@safe-global/utils/utils/addresses.js";
+import { useSafeScope } from "../../../../../../@safe-global/views/components/tx-flow/safe-scope/context.js";
+import { useSafeNameResolver } from "../../../../../../hooks/useAllAddressBooks.js";
+import useSpendingLimitTokenOptions from "../../../../../../hooks/useSpendingLimitTokenOptions.js";
+import { findTokenOption, tokenOptionLabel } from "../../../../../../utils/tokenOptions.js";
+const NONE = [];
+/** Names an address in an allowlist rule: a token option, else one of `named`, else the address book on the Safe's chain. */
+export const useAllowlistAddressInfo = (named = NONE) => {
+	const chainId = useSafeScope()?.chainId;
+	const { options } = useSpendingLimitTokenOptions();
+	const resolveName = useSafeNameResolver();
+	return useCallback((address) => {
+		const token = findTokenOption(options, address);
+		if (token) return {
+			name: tokenOptionLabel(token),
+			logoUri: token.logoUri
+		};
+		const known = named.find((item) => sameAddress(item.address, address));
+		return { name: known?.name || resolveName(address, chainId) || undefined };
+	}, [
+		options,
+		named,
+		resolveName,
+		chainId
+	]);
+};

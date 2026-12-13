@@ -1,0 +1,40 @@
+import { useMemo } from "../stubs/react.js";
+import { useVisibleBalances } from "./useVisibleBalances.js";
+import useSafePortfolioSummary from "../features/portfolio/public/hooks/useSafePortfolioSummary.js";
+/** The current Safe's total: its CGW summary with PORTFOLIO_SUMMARIES, otherwise its balances. */
+const useSafeTotalBalance = () => {
+	const { balances, loaded: balancesLoaded } = useVisibleBalances();
+	const { isEnabled, summary, isLoading } = useSafePortfolioSummary();
+	return useMemo(() => {
+		const hasNoTokens = balancesLoaded && !balances.items.some((item) => item.balance !== "0");
+		if (summary) {
+			// A zero summary alone isn't empty: tokens without a price, below dust or untrusted still count as assets
+			const noAssets = Number(summary.fiatTotal) === 0 && hasNoTokens;
+			return {
+				fiatTotal: summary.fiatTotal,
+				noAssets
+			};
+		}
+		if (isEnabled && isLoading) return {
+			fiatTotal: undefined,
+			noAssets: false
+		};
+		// Without a summary the balances are the fallback; until they load their total is '', which would show as $0
+		if (isEnabled && !balancesLoaded) return {
+			fiatTotal: undefined,
+			noAssets: false
+		};
+		return {
+			fiatTotal: balances.fiatTotal,
+			noAssets: hasNoTokens
+		};
+	}, [
+		summary,
+		isEnabled,
+		isLoading,
+		balances.items,
+		balances.fiatTotal,
+		balancesLoaded
+	]);
+};
+export default useSafeTotalBalance;

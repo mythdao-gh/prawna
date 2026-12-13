@@ -1,0 +1,10 @@
+{
+  "ignore": [
+    "packages/e2e/fixtures/**",
+    "contracts/out/**",
+    "contracts/cache/**",
+    "target/**",
+    "node_modules/**",
+    "**/dist/**"
+  ]
+}

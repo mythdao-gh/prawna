@@ -284,6 +284,21 @@ impl<'a> Rewriter<'a> {
     }
 }
 
+
+/// True when the expression is (or is rooted at) a loader `__import("id")`
+/// call — must stay in sync with collect.rs (see that file's rationale).
+fn rooted_at_import_call(expr: &swc_ecma_ast::Expr) -> bool {
+    match expr {
+        swc_ecma_ast::Expr::Call(call) => matches!(
+            &call.callee,
+            swc_ecma_ast::Callee::Expr(boxed)
+                if matches!(&**boxed, swc_ecma_ast::Expr::Ident(i) if i.sym.as_ref() == "__import")
+        ),
+        swc_ecma_ast::Expr::Member(member) => rooted_at_import_call(&member.obj),
+        _ => false,
+    }
+}
+
 impl VisitMut for Rewriter<'_> {
     fn visit_mut_expr(&mut self, n: &mut Expr) {
         if let Some(ident) = self.take_lit(n) {
@@ -346,7 +361,13 @@ impl VisitMut for Rewriter<'_> {
 
     fn visit_mut_member_expr(&mut self, n: &mut MemberExpr) {
         n.obj.visit_mut_with(self);
-        self.rewrite_member_prop(&mut n.prop);
+        // Loader cross-chunk namespace reads (`__import(id).Prop` and chains
+        // rooted at one) are a module-graph contract — the exporting chunk
+        // publishes under the ORIGINAL name, so never rewrite the property
+        // (collect.rs skips these sites for the same reason).
+        if !rooted_at_import_call(&n.obj) {
+            self.rewrite_member_prop(&mut n.prop);
+        }
         if let MemberProp::Computed(computed) = &mut n.prop {
             computed.expr.visit_mut_with(self);
         }

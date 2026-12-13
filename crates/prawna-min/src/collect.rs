@@ -12,6 +12,31 @@ use swc_ecma_visit::{Visit, VisitWith};
 use crate::keys;
 use crate::parse::ParsedJob;
 
+/// True when `expr` is a call to the loader's cross-chunk import function:
+/// `__import("id")` (the callee identifier is `__import` after the loader's
+/// transform, and stays unrenamed because it is the register-call contract).
+/// True when the expression is (or is rooted at) a loader `__import("id")`
+/// call: `__import(id).Prop` and `__import(id)["Prop"].Sub` both read
+/// cross-chunk namespace members whose names are the module-graph contract.
+fn rooted_at_import_call(expr: &swc_ecma_ast::Expr) -> bool {
+    match expr {
+        swc_ecma_ast::Expr::Call(_) => is_import_call(expr),
+        swc_ecma_ast::Expr::Member(member) => rooted_at_import_call(&member.obj),
+        _ => false,
+    }
+}
+
+fn is_import_call(expr: &swc_ecma_ast::Expr) -> bool {
+    if let swc_ecma_ast::Expr::Call(call) = expr {
+        if let swc_ecma_ast::Callee::Expr(boxed) = &call.callee {
+            if let swc_ecma_ast::Expr::Ident(ident) = &**boxed {
+                return ident.sym == "__import";
+            }
+        }
+    }
+    false
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BundleId(pub usize);
 
@@ -251,9 +276,17 @@ impl Visit for Collector<'_> {
     }
 
     fn visit_member_expr(&mut self, n: &MemberExpr) {
-        if let Some((property, access)) = keys::from_member_prop(&n.prop) {
-            let owner = self.owner_for_obj(&n.obj);
-            self.record_at(property, access, owner, false, true);
+        // The loader's cross-chunk import reads (`__import(id)["Prop"]`) are a
+        // module-graph contract: the exporting chunk publishes the property
+        // under its ORIGINAL name, so a rename here (Minify tier) desyncs the
+        // importer from the exporter (found at scale, Safe fixture). Skip the
+        // property when the object is a `__import(...)` call — but still
+        // descend, since arguments/inner expressions may contain sites.
+        if !rooted_at_import_call(&n.obj) {
+            if let Some((property, access)) = keys::from_member_prop(&n.prop) {
+                let owner = self.owner_for_obj(&n.obj);
+                self.record_at(property, access, owner, false, true);
+            }
         }
         n.visit_children_with(self);
     }

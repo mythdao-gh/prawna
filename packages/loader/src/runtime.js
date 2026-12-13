@@ -301,8 +301,13 @@ function instantiateRegistered(id, body, namespaces) {
 // fetch / SRI integrity / anchor sha384).
 const dynamicFunctionConstructor = Function;
 function compileBody(source) {
-  // chunk SOURCE form: a `return (<decoder>)` expression to evaluate
-  return new dynamicFunctionConstructor("__register", `return (${source})`);
+  // chunk SOURCE form: a `return (<decoder>)` expression to evaluate.
+  // A trailing semicolon (minifiers add one after the register call) breaks
+  // the `return ( ... )` wrapper — strip it.
+  return new dynamicFunctionConstructor(
+    "__register",
+    `return (${source.replace(/;+\s*$/, "")});`
+  );
 }
 function runDecodedBody(result, __import, __export, __reexportAll) {
   // DECODED BODY form: plain statements, run as a function body (no return

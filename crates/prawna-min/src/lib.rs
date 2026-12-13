@@ -178,6 +178,16 @@ fn run_pipeline(job: &Job, compress: bool) -> Result<(Vec<(String, String)>, Sta
                     compress: if compress { compress_options() } else { None },
                     mangle: Some(swc_ecma_minifier::option::MangleOptions {
                         top_level: Some(true),
+                        // the register-call contract names must survive the
+                        // mangler: __import/__export/__reexportAll are the
+                        // loader's calling convention, and per-chunk minify
+                        // renames them independently (they're params, so the
+                        // mangler treats them as private) — a mismatched
+                        // rename desyncs the chunk protocol at load time
+                        reserved: ["__import", "__export", "__reexportAll"]
+                            .iter()
+                            .map(|s| (*s).into())
+                            .collect(),
                         ..Default::default()
                     }),
                     ..Default::default()

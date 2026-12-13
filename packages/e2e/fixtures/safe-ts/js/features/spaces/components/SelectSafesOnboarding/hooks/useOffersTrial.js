@@ -1,0 +1,10 @@
+import { useWorkspaceLock } from "../../../hooks/useWorkspaceLock.js";
+import { useIsCheckoutReturnUrl } from "../../../hooks/billing/useIsCheckoutReturnUrl.js";
+/** A Workspace that comes back here without a plan, after a cancelled step-up or Stripe's Back link, is offered its trial again. */
+const useOffersTrial = (spaceId) => {
+	const lock = useWorkspaceLock(spaceId ?? null);
+	// While a checkout return is being confirmed the subscription may not exist yet, so the lock still reads as offered.
+	const isConfirmingCheckout = useIsCheckoutReturnUrl();
+	return Boolean(spaceId) && lock.isLocked && lock.reason === "trial-offered" && !isConfirmingCheckout;
+};
+export default useOffersTrial;
