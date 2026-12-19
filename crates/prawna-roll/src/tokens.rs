@@ -910,33 +910,33 @@ impl<'a> Scanner<'a> {
                     }
                 }
                 // fall through to whitespace etc.
-            // private identifier (#name) — upstream js-tokens matches these
-            // (PrivateIdentifier); the prawna-min minifier emits class
-            // private methods, so the packer must lex them (found at scale)
-            if self.ch(start) == b'#' as u16 {
-                let mut end = start + 1;
-                while end < self.units.len() {
-                    let (cp, w) = self.cp(end);
-                    if end > start + 1 && is_id_continue_cp(cp) {
-                        end += w;
-                    } else if end == start + 1 && is_id_start_cp(cp) {
-                        end += w;
-                    } else {
-                        break;
+                // private identifier (#name) — upstream js-tokens matches these
+                // (PrivateIdentifier); the prawna-min minifier emits class
+                // private methods, so the packer must lex them (found at scale)
+                if self.ch(start) == b'#' as u16 {
+                    let mut end = start + 1;
+                    while end < self.units.len() {
+                        let (cp, w) = self.cp(end);
+                        if end > start + 1 && is_id_continue_cp(cp) {
+                            end += w;
+                        } else if end == start + 1 && is_id_start_cp(cp) {
+                            end += w;
+                        } else {
+                            break;
+                        }
+                    }
+                    if end > start + 1 {
+                        let value = self.slice(start, end);
+                        self.pos = end;
+                        self.last_significant_token = value.clone();
+                        self.postfix_inc_dec = true;
+                        return Some(Token {
+                            ty: TokenType::PrivateIdentifier,
+                            value,
+                            closed: None,
+                        });
                     }
                 }
-                if end > start + 1 {
-                    let value = self.slice(start, end);
-                    self.pos = end;
-                    self.last_significant_token = value.clone();
-                    self.postfix_inc_dec = true;
-                    return Some(Token {
-                        ty: TokenType::PrivateIdentifier,
-                        value,
-                        closed: None,
-                    });
-                }
-            }
             }
 
             _ => {}

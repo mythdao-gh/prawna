@@ -284,7 +284,6 @@ impl<'a> Rewriter<'a> {
     }
 }
 
-
 /// True when the expression is (or is rooted at) a loader `__import("id")`
 /// call — must stay in sync with collect.rs (see that file's rationale).
 fn rooted_at_import_call(expr: &swc_ecma_ast::Expr) -> bool {

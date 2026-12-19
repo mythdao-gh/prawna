@@ -1,5 +1,10 @@
 # Notices
 
+The prawna project itself is MIT licensed (see `LICENSE`), with one subtree
+exception: `packages/e2e/fixtures/safe-ts/` vendors the Safe web client under
+GPL-3.0 (see `packages/e2e/fixtures/safe-ts/NOTICE.md`); it is a test fixture
+and is not part of any prawna distributable.
+
 This repository contains a Rust port of **Roadroller 2.1.0**
 (<https://github.com/lifthrasiir/roadroller>), Copyright 2021 Kang Seonghoon,
 licensed under the MIT License. The port lives in `crates/prawna-roll` and
