@@ -1,28 +1,87 @@
 # prawna
 
-A toolkit for serving heavily compressed web apps, on-chain or off. See
-[`PLAN.md`](PLAN.md) for the approved design and [`PROGRESS.md`](PROGRESS.md)
-for implementation state.
+A toolkit for serving heavily compressed web apps — on-chain, on IPFS, or off.
+
+Prawna takes a JS/TS module graph and runs it through a full delivery pipeline:
+an aggressive minifier, a content-addressed module loader, a context-mixing
+compressor (a Rust port of Roadroller), and optional on-chain or IPFS hosting
+in which the payload is committed by a 32-byte anchor and verified at load.
+
+- [`PLAN.md`](PLAN.md) — the approved design (requirements R-1..R-10, decisions D-1..D-5)
+- [`PROGRESS.md`](PROGRESS.md) — implementation state and gotchas
+- [`OPTIMIZATION.md`](OPTIMIZATION.md) — on-chain cost subplans (O-1..O-7)
 
 ## Crates
 
-- `prawna-roll` — a Rust port of Roadroller (context-mixing JS compressor),
-  with a versioned wire format and a multithreaded parameter search.
-- `prawna-roll-cli` — command line interface and benchmark harness.
+- `prawna-roll` — a Rust port of Roadroller 2.1.0 (context-mixing JS
+  compressor) with a versioned wire format and a parallel parameter search.
+  ~1.9x faster than upstream JS at ratio parity on a 1.19 MB bundle.
+- `prawna-roll-cli` — CLI and benchmark harness.
 - `prawna-min` — aggressive JS minifier: property shrinking / `#private` /
-  short names (pobf machinery as a minification variant), function-body
-  dedup, and hoisting passes, composed with SWC compress+mangle.
-- `prawna-min-cli` — command line interface.
+  short names (pobf machinery as a minification variant), function-body dedup,
+  hoisting passes, composed with SWC compress+mangle. 18.3% smaller than SWC
+  minify alone on a 1.19 MB fixture.
+- `prawna-min-cli` — CLI with per-pass opt-outs and a JSON decision report.
 
 ## Packages
 
-- `@prawna/loader` — ESM-to-custom-loader layer: transforms a minified
-  module graph into content-addressed chunks loaded through a pluggable
-  Helper (in-memory by default, chain provider in Phase 4).
+- `@prawna/loader` — ESM-to-custom-loader layer: transforms a module graph into
+  content-addressed chunks, then loads them in two phases (async prefetch, then
+  synchronous link) through a pluggable provider — in-memory, HTTP, on-chain,
+  or user-supplied. Chunks are verified against a manifest (sha384) and, in
+  anchored mode, against an on-chain sha256 root.
+- `@prawna/publisher` — chunk publishing: piece splitting, anchored manifests,
+  gas/`$` reporting, and a store-agnostic transport (IPFS/Kubo included).
+- `@prawna/plugin-rolldown` / `@prawna/plugin-vite` — build integrations
+  (modes: `dev`, `ipfs`, `onchain`; optional SRI/script-tag loading).
 
-Design and status docs: [`PLAN.md`](PLAN.md), [`PROGRESS.md`](PROGRESS.md),
-[`OPTIMIZATION.md`](OPTIMIZATION.md) (on-chain cost subplans).
+## Contracts
+
+`contracts/` (Foundry, solc 0.8.28, no external deps):
+
+- `PrawnaGateway` — UUPS logic contract. Publishes chunks via CREATE2/SSTORE2
+  pieces and stores a single `bytes32` anchor committing the whole payload;
+  `fetch(bytes32)` (EIP-5219-style) serves chunks.
+- `PrawnaProxy` — minimal hand-rolled ERC-1967 UUPS proxy.
 
 ## Requirements
 
-- Rust (stable), Node.js (for the end-to-end decode tests), Foundry (later phases).
+- Rust (stable, edition 2024)
+- Node.js ≥ 20, npm (workspaces)
+- Foundry (`forge`) for the contracts
+- Optional: `anvil` for the fork/browser end-to-end tests, Playwright for the
+  browser tests
+
+## Quick start
+
+```sh
+cargo build --release          # the Rust tools
+npm install                    # the JS workspace
+
+# compress stdin
+./target/release/prawna-roll-cli -O2 - < app.js > packed.js
+./target/release/prawna-min-cli - < app.js > min.js
+```
+
+## Tests
+
+```sh
+cargo test --workspace         # Rust: compressor + minifier behavior suites
+npm test                       # loader suites (node:test)
+forge test                     # contracts
+npm run test:fork              # Anvil Base fork: publish, anchor, load
+npm run test:browser           # Playwright: both CSP modes, EIP-1193 only
+npm run test:scale             # full pipeline at scale (see below)
+```
+
+`npm run test:scale` runs the whole pipeline over two fixtures: a vendored
+snapshot of the Safe web client (1,837 modules / 3.3 MB of production
+TypeScript) and a generated 1.5 MB app whose behavior is asserted end to end.
+
+## Licensing
+
+MIT — see [`LICENSE`](LICENSE) and [`NOTICE.md`](NOTICE.md) for attribution.
+
+Exception: `packages/e2e/fixtures/safe-ts/` vendors the Safe web client under
+GPL-3.0 as a scale test fixture. It is not part of any prawna distributable;
+see [`packages/e2e/fixtures/safe-ts/NOTICE.md`](packages/e2e/fixtures/safe-ts/NOTICE.md).

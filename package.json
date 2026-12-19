@@ -9,7 +9,8 @@
   "scripts": {
     "test": "npm run test --workspaces --if-present",
     "test:fork": "node packages/e2e/fork-test.mjs",
-    "test:browser": "node packages/e2e/browser-test.mjs"
+    "test:browser": "node packages/e2e/browser-test.mjs",
+    "test:scale": "node packages/e2e/scale-test.mjs"
   },
   "devDependencies": {
     "playwright": "^1.65.2",
