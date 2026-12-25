@@ -15,6 +15,11 @@ upstream in the future (see `PLAN.md`, decision D-1).
 (<https://github.com/lydell/js-tokens>), Copyright 2014–2020 Simon Lydell,
 licensed under the MIT License.
 
+`packages/publisher` and `packages/e2e` depend on **kzg-wasm**
+(<https://github.com/acolytec3/kzg-wasm>), a WASM build of `c-kzg-4844`,
+licensed under the MIT License, used for EIP-4844 KZG commitments and blob
+proofs when publishing blob payloads.
+
 `crates/prawna-min` derives from **pobf** (property-first JS obfuscator),
 ported from the author's own `portal-hot` checkout
 (`~/gx/Code-local/portal-hot/pobf`) as the minification variant described

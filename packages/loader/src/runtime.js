@@ -88,6 +88,132 @@ async function sha384Base64(bytes) {
   return btoa(bin);
 }
 
+// ---------------------------------------------------------------------------
+// O-7: load a payload from EIP-4844 blobs. The gateway stores only the
+// 32-byte blob anchor plus the blob versioned hashes (read from blobhash(i)
+// in the publishing tx); the payload lives in blobs and is verified against
+// the on-chain anchor before any chunk is evaluated.
+// ---------------------------------------------------------------------------
+
+// selectors, codegen'd from the gateway ABI (see contracts/src/PrawnaGateway.sol)
+const BLOB_ANCHOR_SELECTOR = "0xf5d0996b"; // blobAnchor()
+const BLOB_HASHES_SELECTOR = "0x76c486b3"; // blobHashes()
+const BLOB_BLOCKS_SELECTOR = "0xbcbb9b51"; // blobBlocks()
+
+/** Decode a single `bytes32` return value. */
+function decodeBytes32(result) {
+  return result.slice(2, 66).toLowerCase();
+}
+
+/** Decode a `bytes32[]` return value. */
+function decodeBytes32Array(result) {
+  const raw = result.slice(2);
+  const count = parseInt(raw.slice(64, 128), 16);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const off = 128 + i * 64;
+    out.push("0x" + raw.slice(off, off + 64).toLowerCase());
+  }
+  return out;
+}
+
+/** Decode a `uint256[]` return value as numbers. */
+function decodeUintArray(result) {
+  const raw = result.slice(2);
+  const count = parseInt(raw.slice(64, 128), 16);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const off = 128 + i * 64;
+    out.push(parseInt(raw.slice(off, off + 64), 16));
+  }
+  return out;
+}
+
+const BLOB_PAYLOAD_MAGIC = "PRAWNAB1";
+
+/** Decode the blob payload stream: magic, manifest length, manifest, chunks. */
+export function decodeBlobPayloadBytes(bytes) {
+  const magic = new TextDecoder().decode(bytes.subarray(0, 8));
+  if (magic !== BLOB_PAYLOAD_MAGIC) throw new Error("prawna: bad blob payload magic");
+  const mlen = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(8, false);
+  const manifestBytes = bytes.subarray(12, 12 + mlen);
+  const manifest = JSON.parse(new TextDecoder().decode(manifestBytes));
+  const chunks = {};
+  let off = 12 + mlen;
+  for (const id of Object.keys(manifest.chunks).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const len = manifest.chunks[id].bytes;
+    chunks[id] = new TextDecoder().decode(bytes.subarray(off, off + len));
+    off += len;
+  }
+  return { manifestBytes, manifest, chunks };
+}
+
+/**
+ * O-7: load the chunk graph committed to EIP-4844 blobs.
+ *
+ * Reads `blobAnchor()`, `blobHashes()` and `blobBlocks()` from the gateway,
+ * fetches each blob by versioned hash from `blobSource`, decodes the payload
+ * (manifest + chunks), verifies sha256(manifest) against the on-chain blob
+ * anchor, then evaluates the graph in dependency postorder. The per-chunk
+ * sha384 integrity comes from the anchor-verified manifest.
+ *
+ * @param {string} entryId
+ * @param {string} gatewayAddress
+ * @param {{ request: Function }} eth EIP-1193 provider (eth_call)
+ * @param {{ getBlob(versionedHash: string, ctx?: {blocks: number[]}): Promise<Uint8Array> }} blobSource
+ *   blob bytes by versioned hash (e.g. anvilBlobSource, beaconBlobSource)
+ * @returns the entry module's namespace (live)
+ */
+export async function loadFromBlobs(entryId, gatewayAddress, eth, blobSource) {
+  const call = async (data) =>
+    eth.request({ method: "eth_call", params: [{ to: gatewayAddress, data }, "latest"] });
+
+  const anchorHex = decodeBytes32(await call(BLOB_ANCHOR_SELECTOR));
+  if (/^0+$/.test(anchorHex)) throw new Error("prawna: no blob anchor set on gateway");
+  const hashes = decodeBytes32Array(await call(BLOB_HASHES_SELECTOR));
+  if (hashes.length === 0) throw new Error("prawna: blob anchor set but no blob hashes");
+  const blocks = decodeUintArray(await call(BLOB_BLOCKS_SELECTOR));
+
+  // fetch blobs in order and decode the payload stream
+  const blobs = [];
+  for (const h of hashes) {
+    blobs.push(await blobSource.getBlob(h, { blocks }));
+  }
+  // 4096 field elements per blob, 31 data bytes each, top byte zero
+  const bytes = new Uint8Array(blobs.length * 4096 * 31);
+  let pos = 0;
+  for (const blob of blobs) {
+    for (let e = 0; e < 4096; e++) {
+      bytes.set(blob.subarray(e * 32 + 1, e * 32 + 32), pos);
+      pos += 31;
+    }
+  }
+  const { manifestBytes, manifest, chunks } = decodeBlobPayloadBytes(bytes);
+
+  const root = await sha256Hex(manifestBytes);
+  if (root !== anchorHex) {
+    throw new Error(`prawna: blob anchor mismatch — payload root ${root} != chain root ${anchorHex}`);
+  }
+  if (manifest.entry !== entryId) {
+    throw new Error(`prawna: blob manifest entry ${manifest.entry} != requested ${entryId}`);
+  }
+  const { sources, order } = await prefetchGraph(entryId, async (id) => {
+    const meta = manifest.chunks[id];
+    if (!meta) throw new Error(`prawna: chunk ${id} not in blob manifest`);
+    const source = chunks[id];
+    if (source === undefined) throw new Error(`prawna: chunk ${id} missing from blob payload`);
+    if (meta.integrity) {
+      const actual = await sha384Base64(new TextEncoder().encode(source));
+      if (`sha384-${actual}` !== meta.integrity) {
+        throw new Error(`prawna: chunk ${id} failed sha384 verification`);
+      }
+    }
+    return source;
+  });
+  const namespaces = evaluateGraph(order, sources);
+  return namespaces.get(entryId);
+}
+
 /**
  * Shared prefetch walker: depth-first fetch in postorder, returns
  * { sources, order } ready for synchronous instantiation.

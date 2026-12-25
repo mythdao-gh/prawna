@@ -198,3 +198,141 @@ test("O-2: user-supplied chunks resolve through userResolver with hash verificat
     /unknown chunk|not in manifest|Anchor/
   );
 });
+
+// ---------------------------------------------------------------------------
+// O-7: blob payload loading. The chain stores a 32-byte blob anchor plus the
+// blob versioned hashes; the payload (manifest + chunks) is in blobs and is
+// verified before evaluation. Unit test with a fake eth + blob source.
+// ---------------------------------------------------------------------------
+
+import { loadFromBlobs, decodeBlobPayloadBytes } from "../src/runtime.js";
+
+test("O-7: loadFromBlobs verifies anchor and per-chunk sha384", async () => {
+  const graph = [
+    { path: "lib/a.js", source: `export const a = 7;` },
+    { path: "lib/b.js", source: `import { a } from "./a.js";\nexport const b = a * 3;` },
+  ];
+  const { chunks, entry } = assemble(graph, "lib/b.js");
+
+  // build the anchor manifest exactly like the publisher
+  const manifest = { format: "prawna-anchor-1", entry, chunks: {} };
+  for (const [id, source] of Object.entries(chunks)) {
+    const d = await crypto.subtle.digest("SHA-384", new TextEncoder().encode(source));
+    manifest.chunks[id] = {
+      bytes: new TextEncoder().encode(source).length,
+      integrity: "sha384-" + Buffer.from(new Uint8Array(d)).toString("base64"),
+    };
+  }
+  const manifestRaw = new TextEncoder().encode(JSON.stringify(manifest));
+  const rootDigest = await crypto.subtle.digest("SHA-256", manifestRaw);
+  const root = "0x" + [...new Uint8Array(rootDigest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+  // build the payload stream: magic + u32 len + manifest + chunk sources
+  const ids = Object.keys(chunks).sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
+  const header = new Uint8Array(12);
+  header.set(new TextEncoder().encode("PRAWNAB1"), 0);
+  new DataView(header.buffer).setUint32(8, manifestRaw.length, false);
+  const parts = [header, manifestRaw, ...ids.map((id) => new TextEncoder().encode(chunks[id]))];
+  const payload = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let off = 0;
+  for (const p of parts) { payload.set(p, off); off += p.length; }
+
+  // encode into blobs (31 data bytes per 32-byte field element)
+  const blobCount = Math.max(1, Math.ceil(payload.length / 126976));
+  const blobs = [];
+  let pos = 0;
+  for (let b = 0; b < blobCount; b++) {
+    const blob = new Uint8Array(131072);
+    for (let e = 0; e < 4096 && pos < payload.length; e++) {
+      const take = Math.min(31, payload.length - pos);
+      blob.set(payload.subarray(pos, pos + take), e * 32 + 1);
+      pos += take;
+    }
+    blobs.push(blob);
+  }
+  const hashes = blobs.map((_, i) => "0x01" + i.toString(16).padStart(62, "0"));
+
+  // fake eth provider: responds to the three view calls with ABI-encoded data
+  const word = (hex) => hex.replace(/^0x/, "").padStart(64, "0");
+  const encBytes32 = (h) => "0x" + word(h);
+  const encArray = (arr) => {
+    let out = word("20") + word(arr.length.toString(16));
+    for (const v of arr) out += word(v);
+    return "0x" + out;
+  };
+  const eth = {
+    async request({ method, params }) {
+      if (method !== "eth_call") throw new Error("unexpected method");
+      const sel = params[0].data.slice(0, 10);
+      if (sel === "0xf5d0996b") return encBytes32(root); // blobAnchor()
+      if (sel === "0x76c486b3") return encArray(hashes); // blobHashes()
+      if (sel === "0xbcbb9b51") return encArray(["1", "2"]); // blobBlocks()
+      if (sel === "0xd3fb73b4") throw new Error("unexpected anchor() call");
+      throw new Error(`unexpected selector ${sel}`);
+    },
+  };
+  let calls = 0;
+  const blobSource = {
+    async getBlob(h) {
+      calls++;
+      return blobs[hashes.indexOf(h)];
+    },
+  };
+
+  const ns = await loadFromBlobs(entry, "0xgateway", eth, blobSource);
+  assert.equal(ns.b, 21, "blob-loaded app computes the right value");
+  assert.equal(calls, blobCount, "every blob was fetched once");
+
+  // tamper a chunk byte: sha384 must reject
+  const badChunk = {
+    async getBlob(h) {
+      const blob = new Uint8Array(blobs[hashes.indexOf(h)]);
+      // flip the last payload data byte (inside the last chunk)
+      const i = payload.length - 2;
+      blob[Math.floor(i / 31) * 32 + 1 + (i % 31)] ^= 0xff;
+      return blob;
+    },
+  };
+  await assert.rejects(
+    () => loadFromBlobs(entry, "0xgateway", eth, badChunk),
+    /failed sha384/
+  );
+
+  // tamper the manifest: change one base64 char inside an integrity string
+  // (JSON stays valid), so sha256(manifest) no longer matches the anchor
+  const mtext = new TextDecoder().decode(manifestRaw);
+  const at = mtext.indexOf("sha384-") + "sha384-".length;
+  const flipped = (mtext[at] === "A" ? "B" : "A").charCodeAt(0);
+  const badManifest = {
+    async getBlob(h) {
+      const blob = new Uint8Array(blobs[hashes.indexOf(h)]);
+      const i = 12 + at;
+      const idx = Math.floor(i / 31) * 32 + 1 + (i % 31);
+      blob[idx] = flipped;
+      return blob;
+    },
+  };
+  const res = await assertRejectsOrAnchor(entry, eth, badManifest);
+  assert.ok(res, "tampered manifest rejected");
+
+  // a wrong entry id is rejected too
+  await assert.rejects(
+    () => loadFromBlobs("not-the-entry", "0xgateway", eth, blobSource),
+    /entry .* != requested/
+  );
+
+  // decodeBlobPayloadBytes rejects a wrong magic
+  assert.throws(
+    () => decodeBlobPayloadBytes(new TextEncoder().encode("XXXXXXXX" + "\0".repeat(8))),
+    /bad blob payload magic/
+  );
+});
+
+async function assertRejectsOrAnchor(entry, eth, blobSource) {
+  try {
+    await loadFromBlobs(entry, "0xgateway", eth, blobSource);
+    return false;
+  } catch (err) {
+    return /anchor mismatch|bad blob payload|failed sha384/.test(err.message);
+  }
+}

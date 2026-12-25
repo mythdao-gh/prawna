@@ -147,6 +147,34 @@ Recommendation: option 1 (gateway = anchor + bootstrap, payload on IPFS),
 keeping the code-chunk path for the bootstrap and small chunks. Awaiting
 your call.
 
+## O-7: EIP-4844 blob payloads (2026-12-19)
+
+`npm run test:blob` (packages/e2e/blob-test.mjs) proves blob-based delivery
+end to end on a local Anvil chain: the gateway stores a 32-byte `blobAnchor`
+plus the blob versioned hashes read from `blobhash(i)` inside the publishing
+tx; the loader (`loadFromBlobs`) fetches each blob by versioned hash, decodes
+the payload (manifest + chunks), verifies sha256(manifest) against the chain
+anchor, then sha384-verifies every chunk before evaluation.
+
+- `packages/e2e/blob-test.mjs`: single-blob publish + load (`answer=42`,
+  `shout("blob")="BLOB"`), tampered-chunk rejection (sha384), tampered-
+  manifest rejection (anchor mismatch), 7-blob payload across 2 txs
+  (`setBlobAnchor` + `extendBlobAnchor`, 60-module chain v=1770).
+- Contract: `PrawnaGateway` gains `blobAnchor`, `setBlobAnchor`,
+  `extendBlobAnchor`, `blobHashes`, `blobCount`, `blobBlocks` (state
+  appended after existing storage for proxy upgrade compatibility); 10 new
+  Foundry tests (28 total).
+- Publisher: `encodeBlobs`/`decodeBlobs`, `encodeBlobPayload`/
+  `decodeBlobPayload`, `versionedHash`, `publishBlobPayload`,
+  `anvilBlobSource`, `beaconBlobSource` (beacon path verified against
+  mainnet block 26710134, slot 15950922).
+- Loader: `loadFromBlobs`, `decodeBlobPayloadBytes` + an 8th loader node
+  test (blob anchor + sha384 + tamper rejections).
+- Cost: ~$0.0018/blob at the observed mainnet blobBaseFee; 126,976 usable
+  bytes per blob = ~24,000x cheaper per byte than contract-code storage.
+- Deferred (per user instruction): commitment verification in a ZK proof,
+  and self-reposting to survive blob expiry.
+
 ## Phase 6 proof (2026-12-13)
 
 `pnpm test:scale` (packages/e2e/scale-test.mjs) — the whole pipeline at
@@ -302,6 +330,15 @@ list in the order shown.
 
 ## Gotchas found
 
+- 2026-12-19 (O-7): EIP-4844 test gotchas: ethers v6 caches
+  `getTransactionCount` for 250ms, so sending successive txs (deploy then a
+  blob tx) from a Wallet collides nonces — read the nonce once and increment
+  manually (or construct the provider with `cacheTimeout: -1`). Anvil
+  exposes blobs via `anvil_getBlobByHash` / `anvil_getBlobsByTransactionHash`
+  (the blob Uint8Array is the 131072-byte blob). A blob's EVM identity is
+  `blobhash(i)` (EIP-4844) = `0x01 || sha256(kzg_commitment)[1:]`; the EVM
+  never reads blob content, so the payload is fetched off-chain by versioned
+  hash and verified against the on-chain anchor.
 - 2026-12-13 (Phase 6): the loader transform silently mis-parsed
   comment-preceded statements at scale — Safe's sources are full of
   JSDoc blocks, and topLevelStatements split on `;` INSIDE comments,

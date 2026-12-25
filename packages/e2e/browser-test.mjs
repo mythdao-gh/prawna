@@ -231,6 +231,14 @@ async function main() {
 
   await browser.close();
   console.log("\nBROWSER PROOF OK (both CSP modes)");
+  // tear down anvil + the HTTP servers so the process can exit (the
+  // process-exit hook alone cannot run: open servers keep the loop alive)
+  for (const p of processes) {
+    try {
+      const r = p.kill();
+      if (r && typeof r.then === "function") await r;
+    } catch {}
+  }
 }
 
 main().catch((e) => {

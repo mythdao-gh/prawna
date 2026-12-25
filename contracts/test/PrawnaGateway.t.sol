@@ -9,6 +9,7 @@ interface Vm {
     function prank(address) external;
     function expectRevert() external;
     function addr(uint256) external returns (address);
+    function roll(uint256) external;
 }
 
 contract PrawnaGatewayTest {
@@ -274,5 +275,134 @@ contract PrawnaGatewayO6Test {
         emit GasLog("anchored 4-piece (create, 1 manifest slot)", anchoredGas);
         emit GasLog("per-piece 4x publish (create2, 4 slots)", perPieceGas);
         assert(anchoredGas < perPieceGas);
+    }
+}
+
+/// O-7: blob payload anchor. The blob versioned hashes come from `blobhash(i)`,
+/// so the commitment is to the actual blobs of the transaction.
+interface VmBlobs {
+    function blobhashes(bytes32[] calldata hashes) external;
+}
+
+contract PrawnaGatewayBlobTest {
+    Vm constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+    VmBlobs constant vmb = VmBlobs(address(uint160(uint256(keccak256("hevm cheat code")))));
+
+    PrawnaGateway gateway;
+
+    function setUp() public {
+        gateway = new PrawnaGateway();
+    }
+
+    function _twoHashes() internal pure returns (bytes32[] memory hs) {
+        hs = new bytes32[](2);
+        hs[0] = bytes32(uint256(1));
+        hs[1] = bytes32(uint256(2));
+    }
+
+    function test_setBlobAnchor_recordsBlobHashes() public {
+        bytes32[] memory hs = _twoHashes();
+        vmb.blobhashes(hs);
+        gateway.setBlobAnchor(bytes32(uint256(0x1234)));
+        assert(gateway.blobAnchor() == bytes32(uint256(0x1234)));
+        assert(gateway.blobCount() == 2);
+        bytes32[] memory got = gateway.blobHashes();
+        assert(got.length == 2 && got[0] == hs[0] && got[1] == hs[1]);
+    }
+
+    function test_setBlobAnchor_requiresBlobs() public {
+        // no blobhashes set: blobhash(0) is 0, so there is nothing to commit
+        vm.expectRevert();
+        gateway.setBlobAnchor(bytes32(uint256(1)));
+    }
+
+    function test_setBlobAnchor_onlyOwner() public {
+        bytes32[] memory hs = _twoHashes();
+        vmb.blobhashes(hs);
+        vm.prank(vm.addr(0xBAD));
+        vm.expectRevert();
+        gateway.setBlobAnchor(bytes32(uint256(1)));
+    }
+
+    function test_setBlobAnchor_errorsWhenNoBlobs() public {
+        bytes32[] memory empty = new bytes32[](0);
+        vmb.blobhashes(empty);
+        vm.expectRevert();
+        gateway.setBlobAnchor(bytes32(uint256(7)));
+    }
+
+    function test_extendBlobAnchor_appendsHashes() public {
+        bytes32[] memory first = new bytes32[](2);
+        first[0] = bytes32(uint256(0xaa));
+        first[1] = bytes32(uint256(0xbb));
+        vmb.blobhashes(first);
+        bytes32 root = bytes32(uint256(0xfeed));
+        gateway.setBlobAnchor(root);
+        assert(gateway.blobCount() == 2);
+
+        // follow-up blob tx with two more blobs, same root
+        bytes32[] memory more = new bytes32[](2);
+        more[0] = bytes32(uint256(0xcc));
+        more[1] = bytes32(uint256(0xdd));
+        vmb.blobhashes(more);
+        gateway.extendBlobAnchor(root);
+        assert(gateway.blobCount() == 4);
+        bytes32[] memory got = gateway.blobHashes();
+        assert(got[2] == more[0] && got[3] == more[1]);
+    }
+
+    function test_extendBlobAnchor_rejectsWrongRoot() public {
+        bytes32[] memory first = _twoHashes();
+        vmb.blobhashes(first);
+        gateway.setBlobAnchor(bytes32(uint256(0xabc)));
+        vmb.blobhashes(first);
+        vm.expectRevert();
+        gateway.extendBlobAnchor(bytes32(uint256(0xdef)));
+    }
+
+    function test_extendBlobAnchor_requiresExistingAnchor() public {
+        bytes32[] memory hs = _twoHashes();
+        vmb.blobhashes(hs);
+        vm.expectRevert();
+        gateway.extendBlobAnchor(bytes32(uint256(1)));
+    }
+
+    function test_setBlobAnchor_replacesPreviousPayload() public {
+        bytes32[] memory first = _twoHashes();
+        vmb.blobhashes(first);
+        gateway.setBlobAnchor(bytes32(uint256(1)));
+        bytes32[] memory second = new bytes32[](1);
+        second[0] = bytes32(uint256(0x99));
+        vmb.blobhashes(second);
+        gateway.setBlobAnchor(bytes32(uint256(2)));
+        assert(gateway.blobCount() == 1);
+        assert(gateway.blobHashes()[0] == second[0]);
+        assert(gateway.blobAnchor() == bytes32(uint256(2)));
+    }
+
+    function test_blobBlocks_recordsBlockNumbers() public {
+        bytes32[] memory hs = _twoHashes();
+        vmb.blobhashes(hs);
+        gateway.setBlobAnchor(bytes32(uint256(1)));
+        uint256[] memory blocks = gateway.blobBlocks();
+        assert(blocks.length == 1);
+        assert(blocks[0] == block.number);
+        // extending appends the follow-up tx's block
+        vm.roll(block.number + 5);
+        vmb.blobhashes(hs);
+        gateway.extendBlobAnchor(bytes32(uint256(1)));
+        blocks = gateway.blobBlocks();
+        assert(blocks.length == 2);
+        assert(blocks[1] == block.number);
+    }
+
+    function test_blobAnchorIndependentOfAnchor() public {
+        // the code-anchor and the blob-anchor are separate commitments
+        gateway.setAnchor(bytes32(uint256(0x1111)));
+        bytes32[] memory hs = _twoHashes();
+        vmb.blobhashes(hs);
+        gateway.setBlobAnchor(bytes32(uint256(0x2222)));
+        assert(gateway.anchor() == bytes32(uint256(0x1111)));
+        assert(gateway.blobAnchor() == bytes32(uint256(0x2222)));
     }
 }

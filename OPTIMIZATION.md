@@ -158,28 +158,73 @@ that root.
 - **Measured basis**: 209 gas/byte all-in for a 23.5KB piece (Phase 4);
   SSTORE new-slot ~20k gas is the per-piece fixed cost worth removing.
 
-## O-7 Self-reposting blob storage with validity proofs (distant)
+## O-7 EIP-4844 blob storage (self-reposting + validity proofs still distant)
 
-- **Approach**: store the payload in EIP-4844 blobs (cheap per byte) with a
-  self-reposting mechanism: on each read, the reader holds (or recomputes) a
-  validity proof that the blob content is correct, and the blob is re-posted
-  (re-anchored) so it persists past the ~18-day blob expiry. The proof system
-  is **risc0 groth16** for now (via Steel for the on-chain verify+state link);
-  once **leanVM** (github.com/leanEthereum/leanVM) is standardized and
-  consensus-accelerated, the same structure moves to it for cheaper proofs.
-  This gives Filecoin-like persistence security: content stays available as
-  long as anyone reads it, without a pinning service.
-- **Impact**: blobs are far cheaper per byte than contract code, so a
-  self-reposting blob store could keep even MB-scale apps "alive" on-chain at
-  a fraction of code cost. Runtime cost is minimal (verify a groth16 proof on
-  read; repost tx on visit). The catch: it is **distant** — depends on blob
-  repost mechanics, groth16 verify gas, and (for leanVM) a standardization
-  timeline we do not control. Park behind O-1/O-2.
-- **Open questions**: blob repost cadence and who pays; groth16 verify gas on
-  Base; Steel's current steel-verify surface for blob commitments; whether
-  "self-repost on read" can be incentivized without a keeper.
-- **Status**: idea stage. Not scheduled. Revisit after O-1 lands and the
-  anchor/pointer architecture is proven.
+**Status (2026-12-19): stage 1 LANDED — blob payloads with an on-chain blob
+anchor.** The payload (canonical anchored manifest + every chunk source)
+lives in EIP-4844 blobs; the gateway stores only a 32-byte `blobAnchor`
+(sha256 of the canonical manifest bytes, same root convention as O-1) plus
+the blob versioned hashes, read from `blobhash(i)` **inside the publishing
+transaction** so the commitment binds to the actual blobs of that tx rather
+than to publisher-supplied values. A payload that needs more blobs than one
+tx can carry (6 on Ethereum mainnet) is appended with `extendBlobAnchor(root)`,
+which re-checks the root and records the follow-up tx's blob hashes and block.
+
+- **Contract surface** (`contracts/src/PrawnaGateway.sol`): `blobAnchor`,
+  `setBlobAnchor(bytes32)`, `extendBlobAnchor(bytes32)`, `blobHashes()`,
+  `blobCount()`, `blobBlocks()`; state appended after the pre-existing
+  storage so deployed proxies stay upgrade-compatible. 10 Foundry tests.
+- **Publisher** (`packages/publisher`): `encodeBlobs` / `decodeBlobs` (31 data
+  bytes per 32-byte field element, top byte zero so every element is below
+  the BLS12-381 scalar field modulus), `encodeBlobPayload` /
+  `decodeBlobPayload` (magic `PRAWNAB1`, u32 manifest length, manifest, chunk
+  sources in sorted-id order), `versionedHash(kzg, blob)` =
+  `0x01 || sha256(commitment)[1:]`, `publishBlobPayload` (splits into
+  `blobsPerTx` slices, sends `setBlobAnchor` then `extendBlobAnchor` type-3
+  txs), `anvilBlobSource` (`anvil_getBlobByHash`, local/forks) and
+  `beaconBlobSource` (mainnet beacon API: slot from block timestamp, sidecars
+  indexed by commitment versioned hash).
+- **Loader** (`packages/loader`): `loadFromBlobs(entryId, gateway, eth,
+  blobSource)` — reads `blobAnchor()` / `blobHashes()` / `blobBlocks()` via
+  hand-rolled `eth_call` (O-3, no ethers at runtime), fetches each blob by
+  versioned hash, decodes the payload, verifies sha256(manifest) against the
+  on-chain blob anchor and the manifest entry, then sha384-verifies each chunk
+  before evaluation. Both a tampered chunk and a tampered manifest are
+  rejected (proven e2e).
+- **e2e proof**: `npm run test:blob` (packages/e2e/blob-test.mjs) — deploys
+  the gateway on a local Anvil, publishes a graph as 1 blob, checks the
+  gateway's anchor and blob hashes, loads the app back from blobs (`answer=42`),
+  rejects a tampered chunk and a tampered manifest, then publishes a 7-blob
+  payload across 2 txs (`setBlobAnchor` + `extendBlobAnchor`) and loads the
+  60-module chain (v=1770). The beacon read path was verified against a real
+  mainnet blob (block 26710134, slot 15950922, 131072-byte blob).
+
+**Cost** (measured 2026-12-19): one blob = 131072 blob-gas; at the mainnet
+`blobBaseFee` observed that day (8,444,785 wei) a blob costs ~$0.0018 at the
+$1661.425 ETH snapshot — 126,976 usable bytes, i.e. ~$1.4e-8/byte, about
+**24,000x cheaper per byte** than contract-code storage (209 gas/B at
+1.005 gwei = ~$0.00035/byte). A 1 MB payload is ~8.3 blobs ≈ $0.015 vs
+~$350 for code storage. Blobs are ephemeral (~18 days retention), so the
+anchor is what persists; the blob bytes must be re-posted to stay available.
+
+**What is NOT yet done (explicitly deferred)**:
+- **Commitment verification via ZK proof**: the loader trusts the blob↔
+  versioned-hash binding as provided by the blob source (the beacon source
+  recomputes the versioned hash from the returned `kzg_commitment` but does
+  not verify the KZG proof that the blob is the evaluation of that
+  commitment). Verifying the KZG proofs on-chain (or in a ZK proof) is the
+  separate piece: the chain could verify that the blob content matches the
+  versioned hash with a KZG proof check (the EIP-4844 precompile surface is
+  not yet on Base/mainnet EVM; a ZK proof via risc0/Steel or leanVM is the
+  planned path).
+- **Self-reposting**: on each visit the reader (or a keeper) re-posts the blob
+  with a fresh blob tx and `extendBlobAnchor`/`setBlobAnchor` to keep it
+  alive past the ~18-day expiry. Requires the proof infrastructure above to
+  be trustless.
+- **Reading blobs on Base**: Base blocks carry blob gas (`blobGasUsed` is
+  non-zero; type-3 user txs are not currently seen on Base), so the blob
+  path targets Ethereum mainnet blobs; the gateway address can still live on
+  Base because `blobhash(i)` is read where the anchor tx runs.
 
 ## Ordering (riskiest first, consistent with the main plan)
 
@@ -221,6 +266,14 @@ ratio leads are the lever before cutting features.
   52,259 gas ($0.087); full anchored chunk set loads. O-6 measured: ~4.4%
   off a 4-piece chunk; 9-piece chunks must publish one piece per tx
   (block gas limit), proven e2e.
+- 2026-12-19: O-7 stage 1 landed — EIP-4844 blob payloads with on-chain
+  `blobAnchor` + blobhash(i) versioned hashes (setBlobAnchor /
+  extendBlobAnchor / blobHashes / blobBlocks), publisher encode/decode +
+  publishBlobPayload + anvil/beacon blob sources, loader `loadFromBlobs`
+  with anchor + sha384 verification, `npm run test:blob` e2e proof
+  (single blob, 7-blob/2-tx, tamper rejection), beacon path verified
+  against mainnet block 26710134. Commitment ZK-proof verification and
+  self-reposting remain deferred.
 - 2026-12-04: O-2 loader layer landed (user-supplied chunks via the
   `userResolver` hook with anchored sha384 verification); O-3 confirmed
   DONE (runtime chain provider is hand-rolled, ethers only off-chain); O-4

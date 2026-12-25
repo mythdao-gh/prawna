@@ -34,6 +34,8 @@ contract PrawnaGateway {
 
     event Published(bytes32 indexed salt, address indexed piece, uint256 size);
     event AnchorSet(bytes32 indexed root);
+    event BlobAnchorSet(bytes32 indexed root, uint256 blobCount);
+    event BlobAnchorBlock(uint256 blockNumber);
     event Upgraded(address indexed implementation, uint256 version);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 
@@ -100,6 +102,69 @@ contract PrawnaGateway {
     function setAnchor(bytes32 root) external onlyOwner {
         anchor = root;
         emit AnchorSet(root);
+    }
+
+    // -- O-7: EIP-4844 blob payloads ------------------------------------
+
+    /// @notice O-7: commit a payload stored in EIP-4844 blobs. The blob
+    /// versioned hashes are read from the CURRENT transaction with
+    /// `blobhash(i)` (EIP-4844), so the commitment is bound to the actual
+    /// blobs of this tx rather than to publisher-supplied values. Replaces
+    /// any previous blob payload.
+    function setBlobAnchor(bytes32 root) external onlyOwner {
+        delete _blobHashes;
+        delete _blobBlocks;
+        uint256 n = _collectBlobHashes();
+        require(n > 0, "PrawnaGateway: no blobs in tx");
+        blobAnchor = root;
+        _blobBlocks.push(block.number);
+        emit BlobAnchorSet(root, n);
+        emit BlobAnchorBlock(block.number);
+    }
+
+    /// @notice O-7: append the blobs of a follow-up blob transaction to the
+    /// current blob payload. Needed when a payload needs more blobs than one
+    /// transaction can carry (6 on Ethereum mainnet). The root must match the
+    /// current `blobAnchor` so a partial payload cannot be slipped into an
+    /// unrelated anchor.
+    function extendBlobAnchor(bytes32 root) external onlyOwner {
+        require(blobAnchor != bytes32(0) && root == blobAnchor, "PrawnaGateway: wrong blob anchor");
+        uint256 n = _collectBlobHashes();
+        require(n > 0, "PrawnaGateway: no blobs in tx");
+        _blobBlocks.push(block.number);
+        emit BlobAnchorSet(root, _blobHashes.length);
+        emit BlobAnchorBlock(block.number);
+    }
+
+    /// @notice O-7: execution block numbers of the blob transactions (one
+    /// entry per tx; parallel to the blob groups in `blobHashes`).Readers on
+    /// a beacon API derive the slot from the block timestamp.
+    function blobBlocks() external view returns (uint256[] memory) {
+        return _blobBlocks;
+    }
+
+    /// @notice O-7: the blob versioned hashes of the current blob payload,
+    /// in order. Each is the EIP-4844 `blobhash(i)` of the tx that carried
+    /// the blob.
+    function blobHashes() external view returns (bytes32[] memory) {
+        return _blobHashes;
+    }
+
+    /// @notice O-7: number of blobs in the current blob payload.
+    function blobCount() external view returns (uint256) {
+        return _blobHashes.length;
+    }
+
+    /// Collect blobhash(0..) of the current transaction into `_blobHashes`.
+    /// `blobhash(i)` is 0 for out-of-range indices; a valid versioned hash
+    /// always starts with version byte 0x01, so 0 ends the scan.
+    function _collectBlobHashes() internal returns (uint256 n) {
+        for (uint256 i = 0;; i++) {
+            bytes32 h = blobhash(i);
+            if (h == bytes32(0)) break;
+            _blobHashes.push(h);
+            n++;
+        }
     }
 
     /// @notice O-6(a): publish a fully-on-chain chunk with the manifest
@@ -202,6 +267,18 @@ contract PrawnaGateway {
 
     /// salt -> deployed piece address (set by publish)
     mapping(bytes32 => address) public pieces;
+
+    // O-7 state: appended after the pre-existing storage so the layout stays
+    // upgrade-compatible with deployed proxies.
+    /// @notice O-7: the content root of a payload stored in blobs (sha256 of
+    /// the canonical manifest bytes, same convention as `anchor`).
+    bytes32 public blobAnchor;
+    /// @notice O-7: the EIP-4844 versioned hashes of the current blob
+    /// payload, read from `blobhash(i)` in the publishing transactions.
+    bytes32[] internal _blobHashes;
+    /// @notice O-7: execution block numbers of the blob transactions (one
+    /// per tx; beacon-API readers derive the slot from the block timestamp).
+    uint256[] internal _blobBlocks;
 
     // -- EIP-5219 ----------------------------------------------------------
 

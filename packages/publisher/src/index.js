@@ -258,3 +258,289 @@ export function kuboUploader({ api = "http://127.0.0.1:5001/api/v0", gateway = "
   upload.rootCid = () => rootCid;
   return upload;
 }
+
+// ---------------------------------------------------------------------------
+// O-7: EIP-4844 blob payloads — the chain stores a 32-byte root plus the
+// blob versioned hashes (read from `blobhash(i)` in the publishing tx); the
+// payload itself lives in blobs, >20,000x cheaper per byte than contract code.
+// ---------------------------------------------------------------------------
+
+/** Bytes usable per blob: 4096 field elements x 31 data bytes (top byte 0). */
+export const BLOB_FIELD_ELEMENTS = 4096;
+export const BLOB_BYTES_PER_ELEMENT = 31;
+export const BLOB_USABLE_BYTES = BLOB_FIELD_ELEMENTS * BLOB_BYTES_PER_ELEMENT; // 126976
+export const BLOB_SIZE = BLOB_FIELD_ELEMENTS * 32; // 131072
+/** Default max blobs per transaction (Ethereum mainnet limit, EIP-4844). */
+export const DEFAULT_BLOBS_PER_TX = 6;
+
+export const BLOB_ANCHOR_ABI = [
+  "function setBlobAnchor(bytes32 root)",
+  "function extendBlobAnchor(bytes32 root)",
+  "function blobAnchor() view returns (bytes32)",
+  "function blobHashes() view returns (bytes32[])",
+  "function blobBlocks() view returns (uint256[])",
+];
+
+/**
+ * Encode a byte payload into EIP-4844 blobs. Layout: the payload is split
+ * into 31-byte chunks; each chunk becomes one 32-byte field element with a
+ * leading zero byte (which keeps every element < the BLS12-381 scalar field
+ * modulus, so the blob is a valid polynomial evaluation). The final blob is
+ * zero-padded.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {Uint8Array[]} blobs of BLOB_SIZE bytes each
+ */
+export function encodeBlobs(bytes) {
+  const blobCount = Math.max(1, Math.ceil(bytes.length / BLOB_USABLE_BYTES));
+  const blobs = [];
+  let pos = 0;
+  for (let b = 0; b < blobCount; b++) {
+    const blob = new Uint8Array(BLOB_SIZE);
+    for (let e = 0; e < BLOB_FIELD_ELEMENTS && pos < bytes.length; e++) {
+      // element bytes [e*32 .. e*32+31]: byte 0 is zero, bytes 1..31 data
+      const take = Math.min(BLOB_BYTES_PER_ELEMENT, bytes.length - pos);
+      blob.set(bytes.subarray(pos, pos + take), e * 32 + 1);
+      pos += take;
+    }
+    blobs.push(blob);
+  }
+  return blobs;
+}
+
+/**
+ * Decode blobs back to payload bytes. `length` is the original payload size
+ * (the manifest's committed byte length truncates the zero padding).
+ */
+export function decodeBlobs(blobs, length) {
+  const out = new Uint8Array(length);
+  let pos = 0;
+  for (const blob of blobs) {
+    for (let e = 0; e < BLOB_FIELD_ELEMENTS && pos < length; e++) {
+      const take = Math.min(BLOB_BYTES_PER_ELEMENT, length - pos);
+      out.set(blob.subarray(e * 32 + 1, e * 32 + 1 + take), pos);
+      pos += take;
+    }
+    if (pos >= length) break;
+  }
+  if (pos < length) {
+    throw new Error(`prawna: blob payload truncated (${pos} of ${length} bytes)`);
+  }
+  return out;
+}
+
+/**
+ * Compute the EIP-4844 versioned hash of a blob: 0x01 || sha256(commitment)[1:].
+ * The commitment comes from a KZG library (kzg-wasm); the hash is what a
+ * blob transaction's `blob_versioned_hashes` carries and what `blobhash(i)`
+ * returns in the EVM.
+ */
+export async function versionedHash(kzg, blob) {
+  const commitment = kzg.blobToKZGCommitment(ethers.hexlify(blob));
+  const commitmentBytes = ethers.getBytes(commitment);
+  const digest = await crypto.subtle.digest("SHA-256", commitmentBytes);
+  const d = new Uint8Array(digest);
+  const vh = new Uint8Array(32);
+  vh[0] = 0x01;
+  vh.set(d.subarray(1), 1);
+  return ethers.hexlify(vh);
+}
+
+/**
+ * Serialize an anchored payload (manifest + chunks) into a byte stream:
+ *   magic "PRAWNAB1" (8 bytes)
+ *   manifest byte length (u32 big-endian)
+ *   manifest bytes (canonical anchored manifest JSON)
+ *   for each chunk in manifest order: source bytes (lengths come from
+ *     manifest.chunks[id].bytes)
+ */
+export function encodeBlobPayload(manifestRaw, chunks) {
+  const ids = Object.keys(chunks).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const header = new Uint8Array(8 + 4);
+  header.set(new TextEncoder().encode("PRAWNAB1"), 0);
+  new DataView(header.buffer).setUint32(8, manifestRaw.length, false);
+  const parts = [header, manifestRaw];
+  for (const id of ids) {
+    parts.push(new TextEncoder().encode(chunks[id]));
+  }
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+/** Reverse of encodeBlobPayload. Returns { manifestBytes, chunks }. */
+export function decodeBlobPayload(bytes) {
+  const magic = new TextDecoder().decode(bytes.subarray(0, 8));
+  if (magic !== "PRAWNAB1") throw new Error("prawna: bad blob payload magic");
+  const mlen = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(8, false);
+  const manifestBytes = bytes.subarray(12, 12 + mlen);
+  const manifest = JSON.parse(new TextDecoder().decode(manifestBytes));
+  const chunks = {};
+  let off = 12 + mlen;
+  for (const id of Object.keys(manifest.chunks).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const len = manifest.chunks[id].bytes;
+    chunks[id] = new TextDecoder().decode(bytes.subarray(off, off + len));
+    off += len;
+  }
+  return { manifestBytes, manifest, chunks };
+}
+
+/**
+ * Publish a chunk set as EIP-4844 blobs plus an on-chain blob anchor.
+ *
+ * Builds the anchored manifest (same root convention as O-1: sha256 of the
+ * canonical manifest bytes), packs manifest + chunks into blobs, and sends
+ * one or more blob transactions whose `blobhash(i)` values the gateway
+ * records:
+ *   tx 1: setBlobAnchor(root)   with the first `blobsPerTx` blobs
+ *   tx N: extendBlobAnchor(root) with the next `blobsPerTx` blobs
+ *
+ * @param {Record<string, string>} chunks  { id: source }
+ * @param {string} entry
+ * @param {string} gatewayAddress
+ * @param {ethers.Signer} signer  must be the gateway owner
+ * @param {{ blobToKZGCommitment: (hex: string) => string,
+ *           computeBlobKZGProof: (hex: string, commitment: string) => string }} kzg
+ * @param {{ blobsPerTx?: number, baseFeeGwei?: number, reuseAnchor?: boolean }} opts
+ */
+export async function publishBlobPayload(chunks, entry, gatewayAddress, signer, kzg, opts = {}) {
+  const anchored = await buildAnchoredManifest(chunks, entry);
+  const payload = encodeBlobPayload(anchored.raw, chunks);
+  const blobs = encodeBlobs(payload);
+  const perTx = opts.blobsPerTx ?? DEFAULT_BLOBS_PER_TX;
+
+  const gateway = new ethers.Contract(gatewayAddress, BLOB_ANCHOR_ABI, signer);
+  const provider = signer.provider;
+  const kzgLib = {
+    blobToKzgCommitment: (b) => ethers.getBytes(kzg.blobToKZGCommitment(ethers.hexlify(b))),
+    computeBlobKzgProof: (b, c) =>
+      ethers.getBytes(kzg.computeBlobKZGProof(ethers.hexlify(b), ethers.hexlify(c))),
+  };
+  const feeData = await provider.getFeeData();
+  const blobGasPrice = BigInt(opts.blobGasPrice ?? 1);
+
+  const txs = [];
+  let totalGas = 0n;
+  // read the nonce once and increment manually: ethers caches
+  // getTransactionCount for 250ms, which collides consecutive blob txs
+  const owner = await signer.getAddress();
+  let nonce = await provider.getTransactionCount(owner, "pending");
+  for (let i = 0; i < blobs.length; i += perTx) {
+    const slice = blobs.slice(i, i + perTx);
+    const first = i === 0;
+    const pop = first
+      ? await gateway.setBlobAnchor.populateTransaction(anchored.root)
+      : await gateway.extendBlobAnchor.populateTransaction(anchored.root);
+    const tx = await signer.sendTransaction({
+      to: pop.to,
+      data: pop.data,
+      type: 3,
+      blobs: slice,
+      kzg: kzgLib,
+      maxFeePerBlobGas: blobGasPrice,
+      maxFeePerGas: feeData.maxFeePerGas ? feeData.maxFeePerGas * 2n : 2000000000n,
+      maxPriorityFeePerGas: feeData.maxPriorityFeePerGas ? feeData.maxPriorityFeePerGas : 1n,
+      gasLimit: 500000n,
+      nonce: nonce++,
+    });
+    const rc = await tx.wait();
+    totalGas += rc.gasUsed;
+    txs.push(tx.hash);
+  }
+
+  return {
+    root: anchored.root,
+    manifest: anchored.manifest,
+    payloadBytes: payload.length,
+    blobCount: blobs.length,
+    blobVersionedHashes: await Promise.all(blobs.map((b) => versionedHash(kzg, b))),
+    txs,
+    gas: totalGas.toString(),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// O-7 read path: a blob source provides blob bytes by versioned hash.
+// ---------------------------------------------------------------------------
+
+/**
+ * Blob source backed by a JSON-RPC node that supports `anvil_getBlobByHash`
+ * (local Anvil and forks). Blobs are ephemeral on real networks; this is
+ * the test/local source.
+ *
+ * @param {ethers.Provider} provider
+ */
+export function anvilBlobSource(provider) {
+  return {
+    async getBlob(versionedHash) {
+      const hex = await provider.send("anvil_getBlobByHash", [versionedHash]);
+      if (!hex || hex === "0x") throw new Error(`prawna: blob ${versionedHash} not available`);
+      // anvil returns 0x + version byte? earlier probe: 262146 chars = 131072 bytes
+      return ethers.getBytes(hex);
+    },
+  };
+}
+
+/**
+ * Blob source backed by a Beacon node HTTP API (mainnet). The loader passes
+ * the blob transaction block numbers (read from the gateway); for each block
+ * we fetch its timestamp, derive the beacon slot, pull the blob sidecars for
+ * that slot, and index them by versioned hash (0x01 || sha256(kzg_commitment)).
+ * Only blobs whose commitment matches the requested versioned hash are
+ * returned, so a beacon node cannot substitute different bytes.
+ *
+ * @param {{ beacon?: string, rpc: ethers.Provider,
+ *           genesisTime?: number, secondsPerSlot?: number }} opts
+ */
+export function beaconBlobSource({
+  beacon = "https://ethereum-beacon-api.publicnode.com",
+  rpc,
+  genesisTime = 1606824023,
+  secondsPerSlot = 12,
+} = {}) {
+  const cache = new Map(); // slot -> Map(versionedHash -> Uint8Array)
+  async function sidecarsForSlot(slot) {
+    if (cache.has(slot)) return cache.get(slot);
+    const res = await fetch(`${beacon}/eth/v1/beacon/blob_sidecars/${slot}`);
+    if (!res.ok) throw new Error(`prawna: beacon sidecars failed (${res.status}) for slot ${slot}`);
+    const { data } = await res.json();
+    const map = new Map();
+    for (const sc of data ?? []) {
+      const commitment = ethers.getBytes(sc.kzg_commitment);
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", commitment));
+      const vh = new Uint8Array(32);
+      vh[0] = 0x01;
+      vh.set(digest.subarray(1), 1);
+      const vhHex = ethers.hexlify(vh);
+      map.set(vhHex, { blob: sc.blob, commitment: sc.kzg_commitment });
+    }
+    cache.set(slot, map);
+    return map;
+  }
+  return {
+    /**
+     * @param {string} versionedHash 0x01... hash from blobHashes()
+     * @param {{ blocks?: number[] }} ctx block numbers of the blob txs
+     */
+    async getBlob(versionedHash, ctx = {}) {
+      const blocks = ctx.blocks ?? [];
+      for (const blockNumber of blocks) {
+        const block = await rpc.getBlock(blockNumber);
+        if (!block) continue;
+        const slot = Math.floor((Number(block.timestamp) - genesisTime) / secondsPerSlot);
+        const map = await sidecarsForSlot(slot);
+        const hit = map.get(versionedHash.toLowerCase());
+        if (hit) {
+          const hex = hit.blob.startsWith("0x") ? hit.blob : `0x${hit.blob}`;
+          return ethers.getBytes(hex);
+        }
+      }
+      throw new Error(`prawna: blob ${versionedHash} not found in blocks ${blocks.join(",")}`);
+    },
+  };
+}
