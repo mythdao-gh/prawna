@@ -29,9 +29,13 @@ in which the payload is committed by a 32-byte anchor and verified at load.
   content-addressed chunks, then loads them in two phases (async prefetch, then
   synchronous link) through a pluggable provider — in-memory, HTTP, on-chain,
   or user-supplied. Chunks are verified against a manifest (sha384) and, in
-  anchored mode, against an on-chain sha256 root.
+  anchored mode, against an on-chain sha256 root. `loadFromBlobs` loads a
+  payload stored in EIP-4844 blobs, verified against the gateway's blob
+  anchor.
 - `@prawna/publisher` — chunk publishing: piece splitting, anchored manifests,
-  gas/`$` reporting, and a store-agnostic transport (IPFS/Kubo included).
+  gas/`$` reporting, a store-agnostic transport (IPFS/Kubo included), and
+  EIP-4844 blob payloads (`publishBlobPayload`, encode/decode helpers,
+  Anvil/beacon blob sources).
 - `@prawna/plugin-rolldown` / `@prawna/plugin-vite` — build integrations
   (modes: `dev`, `ipfs`, `onchain`; optional SRI/script-tag loading).
 
@@ -41,7 +45,9 @@ in which the payload is committed by a 32-byte anchor and verified at load.
 
 - `PrawnaGateway` — UUPS logic contract. Publishes chunks via CREATE2/SSTORE2
   pieces and stores a single `bytes32` anchor committing the whole payload;
-  `fetch(bytes32)` (EIP-5219-style) serves chunks.
+  `fetch(bytes32)` (EIP-5219-style) serves chunks. Also carries a blob anchor
+  (`setBlobAnchor` / `extendBlobAnchor` / `blobHashes` / `blobBlocks`) for
+  payloads stored in EIP-4844 blobs.
 - `PrawnaProxy` — minimal hand-rolled ERC-1967 UUPS proxy.
 
 ## Requirements
@@ -72,11 +78,16 @@ forge test                     # contracts
 npm run test:fork              # Anvil Base fork: publish, anchor, load
 npm run test:browser           # Playwright: both CSP modes, EIP-1193 only
 npm run test:scale             # full pipeline at scale (see below)
+npm run test:blob              # EIP-4844 blob payloads: publish, anchor, load
 ```
 
 `npm run test:scale` runs the whole pipeline over two fixtures: a vendored
 snapshot of the Safe web client (1,837 modules / 3.3 MB of production
 TypeScript) and a generated 1.5 MB app whose behavior is asserted end to end.
+
+`npm run test:blob` publishes a graph as EIP-4844 blobs, records the blob
+versioned hashes on a local Anvil gateway, loads the app back from the blobs
+with anchor + sha384 verification, and rejects tampered blobs.
 
 ## Licensing
 
