@@ -167,6 +167,16 @@ not a rewrite.
     `NaN` length → an empty chunk string. All four now route through
     `requireReturnData` (or an explicit non-empty-hex check for
     `eth_blockNumber`, which is a QUANTITY and legitimately short).
+  - **the void-call shape (sixth, and the only one with no wire distinction)**:
+    a function you call only for its *revert* semantics (`requireLive`-shaped:
+    revert = refuse, success = pass, no return value) returns `"0x"` on
+    success — byte-identical to what a codeless address returns. No
+    return-data check can separate the two, so such a call needs an explicit
+    `eth_getCode` on the gate (and the anchor app) first. prawna's own
+    preflight reads `liveness()` (a 3-tuple, so a codeless gate already
+    throws), and `preflightRequireLive` is the explicit void-call variant with
+    the code check + decoded `NoAnchor`/`StaleAnchor` wording. corelay hit this
+    in `require_live()` and fixed it the same way (`7295f64`).
   - **ordering + authority**: `_requireBlobGate` is a view called before any
     state write, so a refusal leaves `batchCount` and the commit slot untouched
     (pinned by a new messaging test); `setBlobGate` is member-callable and

@@ -147,6 +147,27 @@ Recommendation: option 1 (gateway = anchor + bootstrap, payload on IPFS),
 keeping the code-chunk path for the bootstrap and small chunks. Awaiting
 your call.
 
+## Blob gate: the six-shape "no answer" family (2026-12-25)
+
+Conflating "no answer" with "an answer of nothing" produced six distinct wire
+shapes; each is now guarded with a test, and the family is recorded in
+PLAN-blob-git §2:
+
+1. missing selector — node reverts with `data: "0x"`;
+2. codeless address on a value-returning read — node SUCCEEDS with `"0x"`;
+3. short non-empty return — e.g. a 16-byte word (must not be read as a number);
+4. unvalidated quantity — `eth_blockNumber` is a hex quantity, short by design;
+5. `bytes`-decoder variant — `NaN` length from an empty return → empty string;
+6. **void call** — a `requireLive`-shaped call returns `"0x"` on success,
+   byte-identical to a codeless address, so it needs an explicit `eth_getCode`
+   (prawna's preflight uses `liveness()`, a 3-tuple, and `preflightRequireLive`
+   is the explicit void variant with the code check).
+
+The first five are handled by `isMissingSelectorRevert` + `requireReturnData`
+across `checkBlobGate`, `readGatePolicy`, `readAnchor`, `readBlobAnchor`,
+`currentBlockNumber` and `chainProviderFromConfig.fetch`; the repost package
+needed nothing (ethers `decodeFunctionResult` throws on `"0x"`).
+
 ## Blob gate: narrow the "missing selector" fallback (2026-12-25)
 
 corelay's finding, mirrored: an unknown selector on Anvil returns a revert with

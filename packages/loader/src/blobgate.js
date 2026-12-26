@@ -133,6 +133,61 @@ export function requireReturnData(result, bytesNeeded, what) {
   return result;
 }
 
+/**
+ * `requireLive(app)` as a preflight — the VOID-call path.
+ *
+ * `requireLive` has no return value, so a successful call answers `"0x"`, which
+ * is byte-identical to what `eth_call` returns for an address with NO CODE.
+ * No return-data check can separate "the gate ran and passed" from "there is no
+ * gate there" — so this checks `eth_getCode` on the gate (and the anchor app)
+ * FIRST, then makes the call for its revert semantics:
+ *   - gate/app codeless -> hard error naming the address
+ *   - call reverts      -> throw `BlobGateError` with the decoded NoAnchor /
+ *                          StaleAnchor reason (same wording as the on-chain revert)
+ *   - call succeeds     -> the gate ran and passed
+ *
+ * Every other read in this file returns a value (`liveness` is a 3-tuple, so a
+ * codeless gate already throws in the decoder); this is the one shape where a
+ * length check is impossible.
+ */
+export async function preflightRequireLive(eth, gate, app, opts = {}) {
+  const blockTag = opts.blockTag ?? "latest";
+  await requireContractCode(eth, gate, "gate", blockTag);
+  await requireContractCode(eth, app, "anchor app", blockTag);
+  const data = SELECTOR.requireLive + addrWord(app);
+  try {
+    await eth.request({ method: "eth_call", params: [{ to: gate, data }, blockTag] });
+  } catch (err) {
+    const decoded = decodeBlobGateError(err);
+    if (decoded?.name === "NoAnchor") {
+      throw new BlobGateError("unanchored", `blob gate: no anchor for app ${decoded.app ?? app} (BlobGate.NoAnchor)`);
+    }
+    if (decoded?.name === "StaleAnchor") {
+      const detail =
+        decoded.oldest === undefined
+          ? ""
+          : ` (oldest blob location ${decoded.oldest}, max ${decoded.maxAge})`;
+      throw new BlobGateError(
+        "stale",
+        `blob gate: stale anchor for app ${decoded.app ?? app}${detail} (BlobGate.StaleAnchor)`
+      );
+    }
+    throw new BlobGateError("call-failed", `blob gate requireLive failed: ${err?.message ?? err}`);
+  }
+  return { live: true };
+}
+
+/** Throw unless `address` has contract code (a void-call preflight cannot tell). */
+async function requireContractCode(eth, address, what, blockTag) {
+  const code = await eth.request({ method: "eth_getCode", params: [address, blockTag] });
+  if (typeof code !== "string" || code === "0x" || code === "") {
+    throw new BlobGateError(
+      "no-code",
+      `no contract code at ${address} (expected the ${what}); a void eth_call cannot tell a pass from an empty address`
+    );
+  }
+}
+
 /// ~18 days of blob availability: 4096 epochs × 32 slots.
 export const BLOB_DA_HORIZON_BLOCKS = 4096 * 32;
 /// BlobGate.DEFAULT_MAX_AGE — half the horizon.
