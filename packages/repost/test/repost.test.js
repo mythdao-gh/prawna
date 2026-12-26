@@ -15,7 +15,8 @@ function fakeEth(anchor, hashes, locations, { legacy = false, blocks = [] } = {}
       if (sel === "0xf5d0996b") return "0x" + word(anchor); // blobAnchor()
       if (sel === "0x76c486b3") return "0x" + word("20") + word(hashes.length.toString(16)) + hashes.map(word).join(""); // blobHashes()
       if (sel === "0xceda4c9b") {
-        if (legacy) throw new Error("no blobLocations()");
+        // an older gateway: blobLocations() does not exist -> empty-data revert
+        if (legacy) throw { code: 3, data: "0x", message: 'execution reverted, data: "0x"' };
         return "0x" + word("20") + word(locations.length.toString(16)) + locations.map((n) => word(n.toString(16))).join("");
       }
       if (sel === "0xbcbb9b51") return "0x" + word("20") + word(blocks.length.toString(16)) + blocks.map((n) => word(n.toString(16))).join("");
@@ -72,4 +73,17 @@ test("blobLiveness: threshold is 2/3 of retention by default", async () => {
     now,
   });
   assert.equal(live2[0].stale, true, "exactly at 2/3 is stale");
+});
+
+test("readAnchor: propagates a transport failure instead of falling back to blobBlocks()", async () => {
+  const eth = {
+    async request({ params }) {
+      const sel = params[0].data.slice(0, 10);
+      if (sel === "0xf5d0996b") return "0x" + word(ROOT);
+      if (sel === "0x76c486b3") return "0x" + word("20") + word("1") + word(H0);
+      if (sel === "0xceda4c9b") throw new Error("connect ECONNREFUSED");
+      throw new Error(`unexpected selector ${sel}`);
+    },
+  };
+  await assert.rejects(() => readAnchor({ eth, gateway: "0xgw" }), /ECONNREFUSED/);
 });

@@ -15,6 +15,27 @@
 
 import { ethers } from "ethers";
 
+/**
+ * True ONLY for an execution revert with EMPTY data — what a node returns for a
+ * call to a selector the contract does not implement (`"0x"`, no revert). Used
+ * to detect a pre-repost gateway that lacks `blobLocations()`. Everything else
+ * (transport failure, custom-error revert, bare "execution reverted") must
+ * propagate: treating those as "no such getter" would silently fall back to
+ * stale data on a dead RPC.
+ */
+function isMissingSelector(err) {
+  if (err && typeof err === "object" && typeof err.data === "string") {
+    if (err.data.toLowerCase() === "0x") return true;
+  }
+  const text =
+    typeof err === "string"
+      ? err
+      : [err?.data, err?.message, err?.error?.data, err?.error?.message]
+          .filter((x) => typeof x === "string")
+          .join(" ");
+  return /data:\s*"0x"/i.test(text);
+}
+
 /// Default ABI: the blob-anchor seam (matches PrawnaGateway's O-7 surface).
 export const ANCHOR_ABI = [
   "function blobAnchor() view returns (bytes32)",
@@ -53,7 +74,9 @@ export async function readAnchor({ eth, gateway, abi = ANCHOR_ABI }) {
   let locations;
   try {
     [locations] = await call("blobLocations");
-  } catch {
+  } catch (err) {
+    // only a missing selector means "older gateway, no per-blob locations"
+    if (!isMissingSelector(err)) throw err;
     [locations] = await call("blobBlocks"); // older gateway: one block per tx
   }
   return {

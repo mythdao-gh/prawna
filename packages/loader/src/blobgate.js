@@ -88,6 +88,30 @@ export function decodeBlobGateError(errOrData) {
   return null;
 }
 
+function errorText(err) {
+  if (typeof err === "string") return err;
+  if (!err || typeof err !== "object") return "";
+  return [err.data, err.message, err.error?.data, err.error?.message]
+    .filter((x) => typeof x === "string")
+    .join(" ");
+}
+
+/**
+ * True ONLY for an execution revert with EMPTY data — what a node returns for a
+ * call to a selector the contract does not implement.
+ *
+ * Everything else must propagate: a transport failure, a custom-error revert,
+ * a bare "execution reverted" without the `data: "0x"` field, or a revert with
+ * data. Treating those as "no such getter" would silently skip a check on a
+ * dead RPC or a real revert (the bug corelay's `group_blob_gate` had).
+ */
+export function isMissingSelectorRevert(err) {
+  if (err && typeof err === "object" && typeof err.data === "string") {
+    if (err.data.toLowerCase() === "0x") return true;
+  }
+  return /data:\s*"0x"/i.test(errorText(err));
+}
+
 /// ~18 days of blob availability: 4096 epochs × 32 slots.
 export const BLOB_DA_HORIZON_BLOCKS = 4096 * 32;
 /// BlobGate.DEFAULT_MAX_AGE — half the horizon.
@@ -125,8 +149,12 @@ export async function checkBlobGate(eth, gate, app, opts = {}) {
     anchor = "0x" + anchorRes.slice(2, 66).toLowerCase();
     const locRes = await call(app, SELECTOR.blobLocations);
     locations = decodeUintArray(locRes);
-  } catch {
-    // not a direct anchor source (e.g. a DataRegistry commitment app)
+  } catch (err) {
+    // ONLY an empty-data revert means "this app is not a direct anchor source"
+    // (the selector does not exist there — a DataRegistry commitment, say).
+    // A transport failure or a custom-error revert must propagate: swallowing
+    // it would hide a dead RPC or a real revert behind a diagnostics read.
+    if (!isMissingSelectorRevert(err)) throw err;
   }
 
   const [liveWord, oldestAgeWord, blobCountWord] = decodeTuple3(
@@ -243,7 +271,8 @@ export async function readAnchor(eth, app) {
   let locations;
   try {
     locations = decodeUintArray(await call(SELECTOR.blobLocations));
-  } catch {
+  } catch (err) {
+    if (!isMissingSelectorRevert(err)) throw err; // only a missing getter
     locations = [];
   }
   return { anchor, hashes, locations };

@@ -12,6 +12,13 @@ import {
 } from "../src/blobgate.js";
 
 const word = (v) => BigInt(v).toString(16).padStart(64, "0");
+/// What a node returns for a selector the contract does not implement: a revert
+/// with EMPTY data. Only this shape may be read as "no such getter".
+const emptyRevert = () => ({
+  code: 3,
+  message: 'execution reverted, data: "0x"',
+  data: "0x",
+});
 
 /** Fake EIP-1193 answering the BlobGate + anchor-source calls. */
 function fakeEth({ anchor, locations, live, oldestAge, blobCount, head = 1000 }) {
@@ -116,7 +123,7 @@ test("checkBlobGate: a DataRegistry-backed app (no direct anchor source) is supp
       assert.equal(method, "eth_call");
       const to = params[0].to.toLowerCase();
       const sel = params[0].data.slice(0, 10);
-      if (to === "0xapp") throw new Error("not a direct anchor source");
+      if (to === "0xapp") throw emptyRevert();
       if (to === "0xgate" && sel === SELECTOR.liveness) {
         return "0x" + word(1) + word(0) + word(0);
       }
@@ -135,7 +142,7 @@ test("checkBlobGate: a registry-backed app whose commitment is unavailable is no
       if (method === "eth_blockNumber") return "0x3e8";
       const to = params[0].to.toLowerCase();
       const sel = params[0].data.slice(0, 10);
-      if (to === "0xapp") throw new Error("not a direct anchor source");
+      if (to === "0xapp") throw emptyRevert();
       if (to === "0xgate" && sel === SELECTOR.liveness) return "0x" + word(0) + word(0) + word(0);
       throw new Error(`unexpected ${to} ${sel}`);
     },
@@ -209,4 +216,56 @@ test("decodeBlobGateError: decodes NoAnchor and StaleAnchor from raw data or RPC
   // any other revert is NOT mislabelled as a gate refusal
   assert.equal(decodeBlobGateError("0xdeadbeef"), null);
   assert.equal(decodeBlobGateError("some unrelated error"), null);
+});
+
+// The narrow rule (corelay's bug, mirrored): only an empty-data revert means
+// "this app is not a direct anchor source". Everything else must propagate —
+// a transport failure or a real revert must not be swallowed by a diagnostics
+// read and turned into a "registry-backed app" story.
+test("checkBlobGate: a transport failure propagates (not swallowed)", async () => {
+  const eth = {
+    async request({ method, params }) {
+      if (method === "eth_blockNumber") return "0x3e8";
+      const to = params[0].to.toLowerCase();
+      if (to === "0xapp") throw new Error("connect ECONNREFUSED 127.0.0.1:8545");
+      throw new Error("unreachable");
+    },
+  };
+  await assert.rejects(() => checkBlobGate(eth, "0xgate", "0xapp"), /ECONNREFUSED/);
+});
+
+test("checkBlobGate: a custom-error revert on the anchor read propagates", async () => {
+  const eth = {
+    async request({ method, params }) {
+      if (method === "eth_blockNumber") return "0x3e8";
+      const to = params[0].to.toLowerCase();
+      if (to === "0xapp") {
+        // a revert WITH data is a real failure, not a missing selector
+        throw { code: 3, message: "execution reverted", data: "0xf3980b48" + "00".repeat(32) };
+      }
+      throw new Error("unreachable");
+    },
+  };
+  await assert.rejects(() => checkBlobGate(eth, "0xgate", "0xapp"));
+});
+
+test("checkBlobGate: a bare 'execution reverted' with no data field propagates", async () => {
+  const eth = {
+    async request({ method, params }) {
+      if (method === "eth_blockNumber") return "0x3e8";
+      if (params[0].to.toLowerCase() === "0xapp") throw new Error("execution reverted");
+      throw new Error("unreachable");
+    },
+  };
+  await assert.rejects(() => checkBlobGate(eth, "0xgate", "0xapp"));
+});
+
+test("isMissingSelectorRevert: only empty-data reverts qualify", async () => {
+  const { isMissingSelectorRevert } = await import("../src/blobgate.js");
+  assert.equal(isMissingSelectorRevert({ data: "0x", message: 'execution reverted, data: "0x"' }), true);
+  assert.equal(isMissingSelectorRevert('execution reverted, data: "0x"'), true);
+  assert.equal(isMissingSelectorRevert({ data: "0xf3980b48", message: "execution reverted" }), false);
+  assert.equal(isMissingSelectorRevert(new Error("connect ECONNREFUSED")), false);
+  assert.equal(isMissingSelectorRevert(new Error("execution reverted")), false);
+  assert.equal(isMissingSelectorRevert(null), false);
 });

@@ -135,6 +135,14 @@ not a rewrite.
     `StaleAnchor(address,uint256,uint256)` = `0x261c1361`, pinned on both sides
     (`blobgate.js`'s `ERROR_SELECTOR`/`decodeBlobGateError` mirrors both
     decoders); revert data that is neither is never mislabelled as a refusal.
+  - **missing-selector vs failure** (a real bug its member-disable note
+    surfaced, mirrored here): an unknown selector on Anvil returns a revert
+    with **empty** data (`data: "0x"`), so "this registry has no `gateOf`" must
+    be narrowed to exactly that shape — a non-empty revert (a custom error) or
+    a transport failure must propagate. prawna's `checkBlobGate`, `readAnchor`
+    (both loader and repost copies) and `readBlobAnchor` had the same
+    swallow-any-error fallback and were fixed with `isMissingSelectorRevert`;
+    each site has a test that a dead RPC propagates instead of falling back.
   - **ordering + authority**: `_requireBlobGate` is a view called before any
     state write, so a refusal leaves `batchCount` and the commit slot untouched
     (pinned by a new messaging test); `setBlobGate` is member-callable and

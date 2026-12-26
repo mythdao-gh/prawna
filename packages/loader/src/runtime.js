@@ -101,6 +101,25 @@ const BLOB_HASHES_SELECTOR = "0x76c486b3"; // blobHashes()
 const BLOB_BLOCKS_SELECTOR = "0xbcbb9b51"; // blobBlocks()
 const BLOB_LOCATIONS_SELECTOR = "0xceda4c9b"; // blobLocations()
 
+/**
+ * True ONLY for an execution revert with EMPTY data (a selector the contract
+ * does not implement). Any other failure — transport, custom-error revert, a
+ * bare "execution reverted" — must propagate, so a fallback never masks a dead
+ * RPC. Kept local because the runtime ships without dependencies.
+ */
+function isMissingSelectorRevert(err) {
+  if (err && typeof err === "object" && typeof err.data === "string") {
+    if (err.data.toLowerCase() === "0x") return true;
+  }
+  const text =
+    typeof err === "string"
+      ? err
+      : [err?.data, err?.message, err?.error?.data, err?.error?.message]
+          .filter((x) => typeof x === "string")
+          .join(" ");
+  return /data:\s*"0x"/i.test(text);
+}
+
 /** Decode a single `bytes32` return value. */
 function decodeBytes32(result) {
   return result.slice(2, 66).toLowerCase();
@@ -168,7 +187,10 @@ export async function readBlobAnchor(gatewayAddress, eth) {
   let locations;
   try {
     locations = decodeUintArray(await call(BLOB_LOCATIONS_SELECTOR));
-  } catch {
+  } catch (err) {
+    // only a MISSING SELECTOR means "pre-repost gateway". A transport failure
+    // or a real revert must propagate rather than silently reuse stale blocks.
+    if (!isMissingSelectorRevert(err)) throw err;
     locations = blocks; // pre-repost gateway: one block per publishing tx
   }
   return { anchorHex, hashes, blocks, locations };

@@ -147,6 +147,18 @@ Recommendation: option 1 (gateway = anchor + bootstrap, payload on IPFS),
 keeping the code-chunk path for the bootstrap and small chunks. Awaiting
 your call.
 
+## Blob gate: narrow the "missing selector" fallback (2026-12-25)
+
+corelay's finding, mirrored: an unknown selector on Anvil returns a revert with
+**empty** data (`"0x"`, no revert); treating *any* error as "the contract has
+no such getter" silently skips a check on a dead RPC or a real revert. Every
+fallback in prawna now applies the narrow rule via `isMissingSelectorRevert`
+(only an empty-data revert qualifies): `checkBlobGate`'s diagnostics read,
+`readAnchor`'s `blobLocations` fallback, `readBlobAnchor`'s pre-repost-gateway
+fallback, and the repost package's `readAnchor`. Each site has a test that a
+transport failure propagates instead of falling back, and the two "old gateway"
+fakes now throw the real empty-data revert shape.
+
 ## Blob gate + Rust port (2026-12-25)
 
 On-chain apps can now blob-gate their own transactions: refuse to operate when

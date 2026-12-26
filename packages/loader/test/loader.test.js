@@ -353,11 +353,31 @@ test("O-7 repost: readBlobAnchor falls back to blobBlocks() on a pre-repost gate
       if (sel === "0xf5d0996b") return "0x" + word("ab".repeat(32)); // blobAnchor()
       if (sel === "0x76c486b3") return encArray(["01" + "11".repeat(31)]); // blobHashes()
       if (sel === "0xbcbb9b51") return encArray([(42).toString(16)]); // blobBlocks()
-      if (sel === "0xceda4c9b") throw new Error("execution reverted"); // no blobLocations()
+      // a pre-repost gateway: the selector does not exist, so the node answers
+      // a revert with EMPTY data (not a plain error)
+      if (sel === "0xceda4c9b") throw { code: 3, data: "0x", message: 'execution reverted, data: "0x"' }; // no blobLocations()
       throw new Error(`unexpected selector ${sel}`);
     },
   };
   const a = await readBlobAnchor("0xgateway", eth);
   assert.deepEqual(a.blocks, [42]);
   assert.deepEqual(a.locations, [42], "locations fall back to the publishing blocks");
+});
+
+test("O-7 repost: readBlobAnchor propagates a transport failure on blobLocations()", async () => {
+  const { readBlobAnchor } = await import("../src/runtime.js");
+  const word = (hex) => hex.replace(/^0x/, "").padStart(64, "0");
+  const encArray = (arr) => "0x" + word("20") + word(arr.length.toString(16)) + arr.map(word).join("");
+  const eth = {
+    async request({ params }) {
+      const sel = params[0].data.slice(0, 10);
+      if (sel === "0xf5d0996b") return "0x" + word("ab".repeat(32));
+      if (sel === "0x76c486b3") return encArray(["01" + "11".repeat(31)]);
+      if (sel === "0xbcbb9b51") return encArray([(42).toString(16)]);
+      if (sel === "0xceda4c9b") throw new Error("connect ECONNREFUSED");
+      throw new Error(`unexpected selector ${sel}`);
+    },
+  };
+  // a dead RPC must NOT be mistaken for "old gateway, fall back to blocks"
+  await assert.rejects(() => readBlobAnchor("0xgateway", eth), /ECONNREFUSED/);
 });
