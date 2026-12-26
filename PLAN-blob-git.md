@@ -11,8 +11,10 @@ This document covers three consumers of the same on-blob system:
 2. **messaging / corelay chat** — adopt the gate for their write paths and
    the blob transport for history (coordination notes, §2);
 3. **Git hosting over blobs** — repos as packed blob payloads, refs on-chain,
-   push = blob check + signature check, usable as a git remote, and provable
-   with Steel (steel-restole) for public reads (§3).
+   push = blob check + signature check, usable as a git remote (§3). Anyone
+   fetches it natively from Ethereum + blobs; **Steel is the proof bridge for
+   other on-chain systems that want to *depend on* a repo** (e.g. blobvernance
+   autoresearch syncing files from a repo), not an accessibility aid (§3.4).
 
 ## 1. The blob gate (landed)
 
@@ -117,10 +119,18 @@ not a rewrite.
     `blobLocations` and `block.number` **public inputs** of any batch proof — so
     a "this batch was valid" verdict could no longer be derived from calldata
     alone.
-- **messaging: not started.** `GroupRegistry.commitFullBatch` calling
-  `requireLive(app)` is the messaging half of §2 and still belongs upstream;
-  corelay calls the gate client-side before signing instead. The ZK consequence
-  above must be written down before that lands.
+- **messaging: LANDED** (`6ad651a` in mythdao-gh/messaging) — `GroupRegistry`
+  gains `IBlobGate` (by name, no prawna import), per-group `gateOf` /
+  `anchorAppOf`, a member-callable `setBlobGate(groupId, gate, anchorApp)`, and
+  `commitFullBatch` calls `_requireBlobGate(groupId)` before recording a batch.
+  **The ZK consequence is written into the contract's NatSpec**, not only this
+  doc: with a gate set, the anchor root, `blobLocations` and `block.number`
+  become public inputs of any batch proof attesting validity, so the verdict can
+  no longer be derived from calldata alone — hence off by default. 5 new
+  Foundry tests (ungated default, member-only setter, record/disable, blocked
+  while dead *and no batch recorded*, permitted while live); 32 green.
+  `blobgate.js` also pins the four frozen selectors (corelay's `07004de` side)
+  and reads `enforced`/`maxAgeOf` via `readGatePolicy`.
 
 Nothing here blocks on §3: the gate landed, and the messaging adapter is small.
 
@@ -128,8 +138,15 @@ Nothing here blocks on §3: the gate landed, and the messaging adapter is small.
 
 The goal: a repo is a blob payload, its refs are on-chain state, and
 `git push`/`git fetch` work through a remote helper. Cheap because most repos
-fit in a handful of blobs (126,976 usable bytes per blob), and public
-availability is provable with Steel instead of trusting an RPC.
+fit in a handful of blobs (126,976 usable bytes per blob).
+
+**Availability is native Ethereum, not Steel.** The ref table and the anchor
+root are contract storage and `blobHashes` are versioned hashes: any client
+reads them with `eth_call` (or a Steel proof, if it wants), then fetches the
+blobs from any source and checks `sha256(pack) == anchorRoot`. There is no
+separate accessibility layer to build for a human or a browser. Steel enters
+only where *another on-chain system* has to trust a repo's state without an
+RPC — see §3.4.
 
 ### 3.1 Objects and packing
 
@@ -186,9 +203,27 @@ protocol):
   `repostBlobs` keeps them alive.
 - URL: `prawna://<chainId>/<repoId>` (with a `--gateway`/`--anchor` config).
 
-### 3.4 Public accessibility via Steel proofs
+### 3.4 The Steel proof bridge — for consumers that *depend on* a repo
 
-A public reader should not have to trust the RPC that answered the ref lookup.
+A human or a browser never needs this: the refs are chain state and the blobs
+are content-addressed, so plain `eth_call` + hash checks are the native way to
+read a repo (§3). A Steel proof is for the opposite direction — an **on-chain
+or in-guest system that must depend on a repo's contents** without trusting the
+RPC it read them from. The concrete first consumer is blobvernance's
+autoresearch: an agent that syncs files from a Git repo into its working set and
+needs a proof that (a) the files are the repo's committed bytes and (b) the repo
+state it is building on is chain state at a proven block.
+
+So the bridge has two halves, and both are needed before a consumer can depend
+on a repo:
+
+1. **repo state → a journal** (Steel): prove `refsBatch(repoId, names)` and the
+   anchor at a block, commit the refs + anchor root + blob hashes.
+2. **blob bytes → that anchor** (hash / KZG): fetch the pack by versioned hash
+   and check `sha256(pack) == anchorRoot` (or the full `BlobKzg` check). A
+   consumer's verifier contract takes the Steel journal, asserts the refs/anchor
+   it wanted, and the pack hash it was handed.
+
 The Steel path (steel-restole, verified 2026-12-25 by its owner against exactly
 this contract shape — `crates/steel-core/tests/blobgit_read.rs`, commit
 `edcd98a`) proves *state*; `revm` then runs the view call inside the guest
@@ -258,11 +293,13 @@ storage keys per request (no correctness cliff), and the witness grows with
 slots × trie depth, so keep `refsBatch` bounded and paginate for large ref
 tables. Use `bytes32` ref names (a single-word mapping key) rather than `string`.
 
-**Blob/anchor half.** `blobAnchor` / `blobLocations` are plain storage reads
-and fit the same recipe. The blob bytes are fetched by versioned hash (any
-source) and checked with `sha256(pack) == blobAnchor`, so **Steel proves the
-refs/anchor state at a recent block and the hash proves the bytes are that
-anchor**. Two verified facts worth recording:
+**Blob/anchor half.** `blobAnchorOf` / `blobLocationsOf` are plain storage
+reads and fit the same recipe. The blob bytes are fetched by versioned hash
+(any source) and checked with `sha256(pack) == anchorRoot`, so **Steel proves
+the refs/anchor state at a recent block and the hash proves the bytes are that
+anchor**. A dependent (autoresearch) does both: it syncs the pack, checks the
+hash, and carries the Steel journal as the proof that the repo it synced from is
+the chain's repo at that block. Two verified facts worth recording:
 
 - the EIP-4844 point-evaluation precompile (`0x0a`) **works inside a Steel
   guest** (revm's arkworks BLS12-381 fallback; no `c-kzg`/`blst` build) and
@@ -304,19 +341,38 @@ New work (ordered):
    `Steel.validateCommitment`. steel-restole's `blobgit_read.rs` is the worked
    example; the guest seam is `steel-guest-test::app<E: SteelGuestEnv>`.
 5. Repost integration: the pack's anchor is registered with `@prawna/repost`;
-   a repo is only "publicly fetchable" while its oldest blob is inside
-   `BlobGate.DEFAULT_MAX_AGE`.
+   a repo's blobs are only fetchable while its oldest blob is inside
+   `BlobGate.DEFAULT_MAX_AGE`, and a dependent should treat a stale anchor as
+   unavailable (repost it or refuse).
+6. Consumer bridge (blobvernance autoresearch): a `RepoDependency` verifier that
+   takes the Steel journal `commitment ‖ (repoId, refNames, commits, anchorRoot,
+   blobCount)`, asserts the refs/anchor, and binds the synced pack bytes to
+   `anchorRoot` by hash. This is the first non-Git-remote consumer and the reason
+   Steel is in the design at all.
 
 ### 3.6 Why this is cheap
 
 A 1 MB repo is ~8.3 blobs ≈ $0.015 at the observed mainnet blob base fee
 (126,976 usable bytes per blob vs ~209 gas/byte for contract code). The ref
 update is one small transaction plus the blob gas; push authorization is one
-signature; a public read is a Steel proof over the ref state plus a hash check
-over the pack. Most repos fit in one or a few blobs.
+signature; reading it is a native `eth_call` + hash check, and a dependent
+system that must trust it carries a Steel proof over the ref state plus the pack
+hash. Most repos fit in one or a few blobs.
 
 ## 4. Change log
 
+- **v3 (2026-12-25)** — Steel's role corrected per the user: **Steel is not an
+  accessibility aid** (Ethereum gives repo availability natively — refs are
+  contract storage, blobs are content-addressed by versioned hash, and any
+  client reads them with plain `eth_call` + a hash check). Steel is the **proof
+  bridge for systems that *depend on* a repo**: blobvernance's autoresearch
+  syncs files from a Git repo and needs a proof that (a) the files are the
+  repo's committed bytes and (b) the repo state it builds on is chain state at a
+  proven block. §3.4 reframed accordingly: two halves (Steel journal of
+  `refsBatch` + anchor; hash/KZG binding of the pack to the anchor root), and a
+  new work item: a `RepoDependency` verifier for autoresearch that consumes the
+  journal and the synced pack. Also records that the messaging gate hook landed
+  (`6ad651a`) with the ZK note in the contract's NatSpec.
 - **v2 (2026-12-25)** — §3.4 rewritten after steel-restole reviewed the design
   against a real reference implementation (`crates/steel-core/tests/blobgit_read.rs`,
   `edcd98a`) and a KZG-in-guest test (`kzg_precompile.rs`):
