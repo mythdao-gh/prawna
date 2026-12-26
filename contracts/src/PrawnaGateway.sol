@@ -37,6 +37,7 @@ contract PrawnaGateway {
     event AnchorSet(bytes32 indexed root);
     event BlobAnchorSet(bytes32 indexed root, uint256 blobCount);
     event BlobAnchorBlock(uint256 blockNumber);
+    event BlobsReposted(bytes32 indexed root, uint256 count, uint256 blockNumber);
     event Upgraded(address indexed implementation, uint256 version);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 
@@ -115,6 +116,7 @@ contract PrawnaGateway {
     function setBlobAnchor(bytes32 root) external onlyOwner {
         delete _blobHashes;
         delete _blobBlocks;
+        delete _blobLocations;
         uint256 n = _collectBlobHashes();
         require(n > 0, "PrawnaGateway: no blobs in tx");
         blobAnchor = root;
@@ -186,14 +188,56 @@ contract PrawnaGateway {
         return false;
     }
 
-    /// Collect blobhash(0..) of the current transaction into `_blobHashes`.
-    /// `blobhash(i)` is 0 for out-of-range indices; a valid versioned hash
-    /// always starts with version byte 0x01, so 0 ends the scan.
+    /// @notice O-7 self-reposting: block number where blob `i` currently lives.
+    function blobLocationOf(uint256 i) external view returns (uint256) {
+        return _blobLocations[i];
+    }
+
+    /// @notice O-7 self-reposting: block numbers where each blob of the
+    /// current payload was most recently carried, parallel to `blobHashes()`.
+    function blobLocations() external view returns (uint256[] memory) {
+        return _blobLocations;
+    }
+
+    /// @notice O-7 self-reposting: re-post the payload's blobs so they do not
+    /// expire (EIP-4844 blobs are pruned after ~18 days). PERMISSIONLESS —
+    /// anyone can keep a payload alive by paying blob gas.
+    ///
+    /// The blob commitment is a deterministic function of blob content, so
+    /// re-posting the same bytes yields the same versioned hashes and the
+    /// anchor (`blobAnchor` / `blobHashes`) is unchanged; only the location
+    /// of the fresh copy is recorded. `indices[k]` names the payload blob
+    /// that `blobhash(k)` of THIS transaction carries; the contract requires
+    /// an exact match, so a caller can only point a location at a block that
+    /// genuinely carries the committed blob. No trust in the caller is
+    /// needed: bogus or partial posts simply revert.
+    function repostBlobs(bytes32 root, uint256[] calldata indices) external {
+        require(blobAnchor != bytes32(0) && root == blobAnchor, "PrawnaGateway: wrong blob anchor");
+        uint256 n = indices.length;
+        require(n > 0, "PrawnaGateway: no indices");
+        for (uint256 k = 0; k < n; k++) {
+            bytes32 h = blobhash(k);
+            require(h != bytes32(0), "PrawnaGateway: missing blob");
+            uint256 idx = indices[k];
+            require(idx < _blobHashes.length, "PrawnaGateway: bad index");
+            require(_blobHashes[idx] == h, "PrawnaGateway: blob hash mismatch");
+            _blobLocations[idx] = block.number;
+        }
+        require(blobhash(n) == bytes32(0), "PrawnaGateway: extra blobs in tx");
+        emit BlobAnchorBlock(block.number);
+        emit BlobsReposted(root, n, block.number);
+    }
+
+    /// Collect blobhash(0..) of the current transaction into `_blobHashes`
+    /// and record this block as each blob's location. `blobhash(i)` is 0 for
+    /// out-of-range indices; a valid versioned hash always starts with
+    /// version byte 0x01, so 0 ends the scan.
     function _collectBlobHashes() internal returns (uint256 n) {
         for (uint256 i = 0;; i++) {
             bytes32 h = blobhash(i);
             if (h == bytes32(0)) break;
             _blobHashes.push(h);
+            _blobLocations.push(block.number);
             n++;
         }
     }
@@ -310,6 +354,12 @@ contract PrawnaGateway {
     /// @notice O-7: execution block numbers of the blob transactions (one
     /// per tx; beacon-API readers derive the slot from the block timestamp).
     uint256[] internal _blobBlocks;
+    /// @notice O-7 self-reposting: block number in which blob `i` was most
+    /// recently carried, parallel to `_blobHashes`. Starts at the publishing
+    /// block and is refreshed by `repostBlobs`, so a beacon reader always has
+    /// a fresh block/slot to fetch the (ephemeral) blob bytes from. Appended
+    /// after `_blobBlocks` to keep the proxy storage layout upgrade-safe.
+    uint256[] internal _blobLocations;
 
     // -- EIP-5219 ----------------------------------------------------------
 

@@ -250,11 +250,28 @@ all. A Steel (in-guest EVM) commitment over the same 0x0a check remains the
 route if a ZK-wrapped version is ever wanted (steel-restole verified 0x0a
 works inside a Steel guest).
 
-**Still deferred**: self-reposting (re-posting expired blobs on visit and
-calling `setBlobAnchor`/`extendBlobAnchor` again — now trivially verifiable
-per blob by the in-EVM check, so the trustless reposter only needs to submit
-a new blob tx and its proof; the on-chain anchor is recomputed from the
-verified manifest sha256).
+**Self-reposting — LANDED 2026-12-25, separate package.** Blobs are pruned
+after ~18 days, so a payload must be re-posted. The repost system is its own
+package, `@prawna/repost` (packages/repost), so other repos can depend on it
+without prawna — it only needs `ethers` + `kzg-wasm` and a duck-typed anchor
+seam. Re-posting the identical bytes yields the identical versioned hash, so
+the anchor and `blobHashes` never change; only the location does.
+
+- `PrawnaGateway`: `_blobLocations` (parallel to `_blobHashes`, appended for
+  proxy safety), `blobLocations()` / `blobLocationOf(i)` and a PERMISSIONLESS
+  `repostBlobs(bytes32 root, uint256[] indices)` — requires `blobhash(k)` of
+  the tx to equal `_blobHashes[indices[k]]`, so a caller can only register a
+  block that genuinely carries the committed blob.
+- `@prawna/repost`: `readAnchor`, `blobLiveness`/`staleIndices` (expiry from
+  the location block's timestamp, stale at 2/3 of 4096 epochs ≈ 18.2 days),
+  `repostBlobs` (type-3 tx with the same bytes + `repostBlobs` call),
+  `repostOnce`, `watchReposts`, `beaconBlobSource`/`rpcBlobSource`, CLI.
+- Loader reads `blobLocations()` (falling back to `blobBlocks()` on an older
+  gateway) and passes `{ blocks, locations }` to the blob source so a beacon
+  fetch targets the fresh copy.
+- Proven e2e by `npm run test:repost` (repost from a non-owner account:
+  anchor + hashes unchanged, location moves, post-repost load works, an
+  unanchored blob reverts).
 
 ## Ordering (riskiest first, consistent with the main plan)
 
@@ -271,8 +288,8 @@ verified manifest sha256).
    (async user fetch inside link); do after O-1 lands so the anchor manifest
    format is fixed.
 6. **O-5 pinning** — operational; set up when O-1's IPFS path exists.
-7. **O-7 self-reposting blobs** — distant; revisit after O-1/O-2 prove the
-   pointer architecture.
+7. **O-7 self-reposting blobs** — LANDED 2026-12-25 (`@prawna/repost` +
+   gateway `repostBlobs`); committed.
 
 ## Interaction with the deferred Phase 1 leads
 

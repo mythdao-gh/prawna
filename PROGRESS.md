@@ -147,6 +147,39 @@ Recommendation: option 1 (gateway = anchor + bootstrap, payload on IPFS),
 keeping the code-chunk path for the bootstrap and small chunks. Awaiting
 your call.
 
+## O-7: self-reposting blobs (2026-12-25)
+
+Blobs are pruned after ~18 days (4096 epochs), so an anchored payload has to
+be re-posted to stay servable. The **repost system is a separate package**
+(`@prawna/repost`, packages/repost) so other repos can depend on it without
+prawna: only `ethers` + `kzg-wasm`, duck-typed over any anchor contract with
+the blob seam (`blobAnchor`, `blobHashes`, `blobLocations`, `repostBlobs`).
+
+- **Contract** (`PrawnaGateway`): `_blobLocations` (parallel to
+  `_blobHashes`, appended after `_blobBlocks` for proxy safety) records the
+  block of each blob's most recent copy; `blobLocations()` / `blobLocationOf(i)`
+  read it; `repostBlobs(root, indices)` is PERMISSIONLESS — it requires each
+  `blobhash(k)` of the tx to equal `_blobHashes[indices[k]]`, so a caller can
+  only register a block that genuinely carries the committed blob (bogus /
+  partial posts revert). Publishing sets locations; `setBlobAnchor` resets
+  them. `extendBlobAnchor` also records locations.
+- **Package** (`@prawna/repost`): `readAnchor` (tolerates a pre-repost gateway
+  via `blobBlocks()`), `blobLiveness` / `staleIndices` (expiry from the
+  location block timestamp; stale at 2/3 of `BLOB_RETENTION_SECONDS`),
+  `repostBlobs` / `repostOnce` / `watchReposts`, `beaconBlobSource` /
+  `rpcBlobSource`, `ANCHOR_ABI`, `blob-repost` CLI.
+- **Loader**: `readBlobAnchor` (exported) prefers `blobLocations()` and passes
+  `{ blocks, locations }` to the blob source, so a beacon fetch uses the
+  freshly re-posted block; both blob sources honor `ctx.locations` first.
+- **Tests**: 8 new Foundry repost tests (PrawnaGatewayBlobTest now 18),
+  `packages/repost` 4 node tests, a 9th loader test (locations + pre-repost
+  fallback), and `test:repost` e2e (repost from a non-owner account: anchor +
+  hashes unchanged, location moves, post-repost load, unanchored repost
+  reverts, fresh repostOnce is a no-op).
+- Gotcha: with `via_ir`, `block.number` is re-read across `vm.roll` cheatcode
+  calls, so a captured `uint256 pubBlock = block.number` is clobbered in tests
+  — pin literal block numbers instead.
+
 ## O-7: blob commitment verification, in-EVM (2026-12-25)
 
 The deferred "verify the commitments" step is done **directly in the EVM**

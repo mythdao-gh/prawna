@@ -99,6 +99,7 @@ async function sha384Base64(bytes) {
 const BLOB_ANCHOR_SELECTOR = "0xf5d0996b"; // blobAnchor()
 const BLOB_HASHES_SELECTOR = "0x76c486b3"; // blobHashes()
 const BLOB_BLOCKS_SELECTOR = "0xbcbb9b51"; // blobBlocks()
+const BLOB_LOCATIONS_SELECTOR = "0xceda4c9b"; // blobLocations()
 
 /** Decode a single `bytes32` return value. */
 function decodeBytes32(result) {
@@ -149,9 +150,34 @@ export function decodeBlobPayloadBytes(bytes) {
 }
 
 /**
+ * O-7: read the on-chain blob anchor. `locations` is the block of the most
+ * recent copy of each blob (refreshed by `repostBlobs`), so a beacon reader
+ * fetches from a live block rather than the original (expired) one. Older
+ * gateways without `blobLocations()` fall back to `blobBlocks()`.
+ *
+ * @returns {{ anchorHex: string, hashes: string[], blocks: number[], locations: number[] }}
+ */
+export async function readBlobAnchor(gatewayAddress, eth) {
+  const call = async (data) =>
+    eth.request({ method: "eth_call", params: [{ to: gatewayAddress, data }, "latest"] });
+  const anchorHex = decodeBytes32(await call(BLOB_ANCHOR_SELECTOR));
+  if (/^0+$/.test(anchorHex)) throw new Error("prawna: no blob anchor set on gateway");
+  const hashes = decodeBytes32Array(await call(BLOB_HASHES_SELECTOR));
+  if (hashes.length === 0) throw new Error("prawna: blob anchor set but no blob hashes");
+  const blocks = decodeUintArray(await call(BLOB_BLOCKS_SELECTOR));
+  let locations;
+  try {
+    locations = decodeUintArray(await call(BLOB_LOCATIONS_SELECTOR));
+  } catch {
+    locations = blocks; // pre-repost gateway: one block per publishing tx
+  }
+  return { anchorHex, hashes, blocks, locations };
+}
+
+/**
  * O-7: load the chunk graph committed to EIP-4844 blobs.
  *
- * Reads `blobAnchor()`, `blobHashes()` and `blobBlocks()` from the gateway,
+ * Reads `blobAnchor()`, `blobHashes()` and the per-blob locations from the gateway,
  * fetches each blob by versioned hash from `blobSource`, decodes the payload
  * (manifest + chunks), verifies sha256(manifest) against the on-chain blob
  * anchor, then evaluates the graph in dependency postorder. The per-chunk
@@ -165,19 +191,12 @@ export function decodeBlobPayloadBytes(bytes) {
  * @returns the entry module's namespace (live)
  */
 export async function loadFromBlobs(entryId, gatewayAddress, eth, blobSource) {
-  const call = async (data) =>
-    eth.request({ method: "eth_call", params: [{ to: gatewayAddress, data }, "latest"] });
-
-  const anchorHex = decodeBytes32(await call(BLOB_ANCHOR_SELECTOR));
-  if (/^0+$/.test(anchorHex)) throw new Error("prawna: no blob anchor set on gateway");
-  const hashes = decodeBytes32Array(await call(BLOB_HASHES_SELECTOR));
-  if (hashes.length === 0) throw new Error("prawna: blob anchor set but no blob hashes");
-  const blocks = decodeUintArray(await call(BLOB_BLOCKS_SELECTOR));
+  const { anchorHex, hashes, blocks, locations } = await readBlobAnchor(gatewayAddress, eth);
 
   // fetch blobs in order and decode the payload stream
   const blobs = [];
   for (const h of hashes) {
-    blobs.push(await blobSource.getBlob(h, { blocks }));
+    blobs.push(await blobSource.getBlob(h, { blocks, locations }));
   }
   // 4096 field elements per blob, 31 data bytes each, top byte zero
   const bytes = new Uint8Array(blobs.length * 4096 * 31);
@@ -267,16 +286,11 @@ function hexToBytes(hex) {
 export async function loadFromBlobsVerified(entryId, gatewayAddress, eth, blobSource) {
   const call = async (data) =>
     eth.request({ method: "eth_call", params: [{ to: gatewayAddress, data }, "latest"] });
-
-  const anchorHex = decodeBytes32(await call(BLOB_ANCHOR_SELECTOR));
-  if (/^0+$/.test(anchorHex)) throw new Error("prawna: no blob anchor set on gateway");
-  const hashes = decodeBytes32Array(await call(BLOB_HASHES_SELECTOR));
-  if (hashes.length === 0) throw new Error("prawna: blob anchor set but no blob hashes");
-  const blocks = decodeUintArray(await call(BLOB_BLOCKS_SELECTOR));
+  const { anchorHex, hashes, blocks, locations } = await readBlobAnchor(gatewayAddress, eth);
 
   const blobs = [];
   for (const h of hashes) {
-    const sidecar = await blobSource.getBlobSidecar(h, { blocks });
+    const sidecar = await blobSource.getBlobSidecar(h, { blocks, locations });
     const blob = typeof sidecar.blob === "string" ? hexToBytes(sidecar.blob) : sidecar.blob;
     // verify the blob KZG proof in the EVM against the on-chain anchor
     const data = encodeVerifyBlob(blob, sidecar.commitment, sidecar.proof);

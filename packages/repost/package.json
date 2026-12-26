@@ -1,0 +1,22 @@
+{
+  "name": "@prawna/repost",
+  "version": "0.0.1",
+  "description": "Keep EIP-4844 blob payloads alive: re-post committed blobs before they expire and record their new location. Generic over any anchor contract with a repost seam.",
+  "type": "module",
+  "main": "src/index.js",
+  "bin": {
+    "blob-repost": "src/cli.js"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./cli": "./src/cli.js"
+  },
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "ethers": "^6.13.0",
+    "kzg-wasm": "^1.0.0"
+  },
+  "license": "MIT"
+}

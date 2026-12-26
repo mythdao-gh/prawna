@@ -558,7 +558,7 @@ export function beaconBlobSource({
      * @param {{ blocks?: number[] }} ctx block numbers of the blob txs
      */
     async getBlob(versionedHash, ctx = {}) {
-      const blocks = ctx.blocks ?? [];
+      const blocks = ctx.locations ?? ctx.blocks ?? [];
       for (const blockNumber of blocks) {
         const block = await rpc.getBlock(blockNumber);
         if (!block) continue;
@@ -574,7 +574,7 @@ export function beaconBlobSource({
     },
     /** @returns {{blob: Uint8Array, commitment: string, proof: string}} */
     async getBlobSidecar(versionedHash, ctx = {}) {
-      const blocks = ctx.blocks ?? [];
+      const blocks = ctx.locations ?? ctx.blocks ?? [];
       for (const blockNumber of blocks) {
         const block = await rpc.getBlock(blockNumber);
         if (!block) continue;

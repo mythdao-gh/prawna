@@ -11,7 +11,8 @@
     "test:fork": "node packages/e2e/fork-test.mjs",
     "test:browser": "node packages/e2e/browser-test.mjs",
     "test:scale": "node packages/e2e/scale-test.mjs",
-    "test:blob": "node packages/e2e/blob-test.mjs"
+    "test:blob": "node packages/e2e/blob-test.mjs",
+    "test:repost": "node packages/e2e/repost-test.mjs"
   },
   "devDependencies": {
     "playwright": "^1.65.2",

@@ -267,14 +267,17 @@ test("O-7: loadFromBlobs verifies anchor and per-chunk sha384", async () => {
       if (sel === "0xf5d0996b") return encBytes32(root); // blobAnchor()
       if (sel === "0x76c486b3") return encArray(hashes); // blobHashes()
       if (sel === "0xbcbb9b51") return encArray(["1", "2"]); // blobBlocks()
+      if (sel === "0xceda4c9b") return encArray(["7", "8"]); // blobLocations()
       if (sel === "0xd3fb73b4") throw new Error("unexpected anchor() call");
       throw new Error(`unexpected selector ${sel}`);
     },
   };
   let calls = 0;
+  let lastCtx = null;
   const blobSource = {
-    async getBlob(h) {
+    async getBlob(h, ctx) {
       calls++;
+      lastCtx = ctx;
       return blobs[hashes.indexOf(h)];
     },
   };
@@ -282,6 +285,9 @@ test("O-7: loadFromBlobs verifies anchor and per-chunk sha384", async () => {
   const ns = await loadFromBlobs(entry, "0xgateway", eth, blobSource);
   assert.equal(ns.b, 21, "blob-loaded app computes the right value");
   assert.equal(calls, blobCount, "every blob was fetched once");
+  // O-7 self-reposting: the loader hands the per-blob locations (refreshable
+  // by repostBlobs) to the source, alongside the publishing blocks.
+  assert.deepEqual(lastCtx.locations, [7, 8]);
 
   // tamper a chunk byte: sha384 must reject
   const badChunk = {
@@ -336,3 +342,22 @@ async function assertRejectsOrAnchor(entry, eth, blobSource) {
     return /anchor mismatch|bad blob payload|failed sha384/.test(err.message);
   }
 }
+
+test("O-7 repost: readBlobAnchor falls back to blobBlocks() on a pre-repost gateway", async () => {
+  const { readBlobAnchor } = await import("../src/runtime.js");
+  const word = (hex) => hex.replace(/^0x/, "").padStart(64, "0");
+  const encArray = (arr) => "0x" + word("20") + word(arr.length.toString(16)) + arr.map(word).join("");
+  const eth = {
+    async request({ params }) {
+      const sel = params[0].data.slice(0, 10);
+      if (sel === "0xf5d0996b") return "0x" + word("ab".repeat(32)); // blobAnchor()
+      if (sel === "0x76c486b3") return encArray(["01" + "11".repeat(31)]); // blobHashes()
+      if (sel === "0xbcbb9b51") return encArray([(42).toString(16)]); // blobBlocks()
+      if (sel === "0xceda4c9b") throw new Error("execution reverted"); // no blobLocations()
+      throw new Error(`unexpected selector ${sel}`);
+    },
+  };
+  const a = await readBlobAnchor("0xgateway", eth);
+  assert.deepEqual(a.blocks, [42]);
+  assert.deepEqual(a.locations, [42], "locations fall back to the publishing blocks");
+});

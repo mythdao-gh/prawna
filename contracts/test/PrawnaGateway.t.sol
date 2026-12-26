@@ -397,6 +397,126 @@ contract PrawnaGatewayBlobTest {
         assert(blocks[1] == block.number);
     }
 
+    // -- O-7 self-reposting ---------------------------------------------
+
+    function test_repostBlobs_updatesLocations() public {
+        bytes32[] memory hs = _twoHashes();
+        vmb.blobhashes(hs);
+        bytes32 root = bytes32(uint256(0x5eed));
+        // NOTE: via_ir re-reads block.number across cheatcode calls, so pin
+        // the publish block as a literal rather than a captured local.
+        vm.roll(100);
+        uint256 pubBlock = 100;
+        gateway.setBlobAnchor(bytes32(uint256(0x5eed)));
+        assert(gateway.blobLocations().length == 2);
+        assert(gateway.blobLocationOf(0) == pubBlock);
+        assert(gateway.blobLocationOf(1) == pubBlock);
+
+        // someone re-posts blob index 1 in a later block
+        vm.roll(1100);
+        bytes32[] memory one = new bytes32[](1);
+        one[0] = hs[1];
+        vmb.blobhashes(one);
+        uint256[] memory indices = new uint256[](1);
+        indices[0] = 1;
+        gateway.repostBlobs(root, indices);
+
+        assert(gateway.blobAnchor() == root);
+        assert(gateway.blobHashes()[1] == hs[1]);
+        assert(gateway.blobLocationOf(1) == 1100);
+        assert(gateway.blobLocationOf(0) == 100);
+    }
+
+    function test_repostBlobs_isPermissionless() public {
+        bytes32[] memory hs = _twoHashes();
+        vmb.blobhashes(hs);
+        bytes32 root = bytes32(uint256(9));
+        gateway.setBlobAnchor(root);
+
+        vm.roll(500);
+        vm.prank(vm.addr(0xBEEF)); // not the owner
+        vmb.blobhashes(hs);
+        uint256[] memory indices = new uint256[](2);
+        indices[0] = 0;
+        indices[1] = 1;
+        gateway.repostBlobs(root, indices);
+        assert(gateway.blobLocationOf(0) == 500);
+    }
+
+    function test_repostBlobs_rejectsWrongRoot() public {
+        bytes32[] memory hs = _twoHashes();
+        vmb.blobhashes(hs);
+        gateway.setBlobAnchor(bytes32(uint256(1)));
+        uint256[] memory indices = new uint256[](1);
+        vmb.blobhashes(hs);
+        vm.expectRevert(bytes("PrawnaGateway: wrong blob anchor"));
+        gateway.repostBlobs(bytes32(uint256(2)), indices);
+    }
+
+    function test_repostBlobs_rejectsUnanchoredBlob() public {
+        bytes32[] memory hs = _twoHashes();
+        vmb.blobhashes(hs);
+        gateway.setBlobAnchor(bytes32(uint256(1)));
+        bytes32[] memory bogus = new bytes32[](1);
+        bogus[0] = bytes32(uint256(0xdead));
+        vmb.blobhashes(bogus);
+        uint256[] memory indices = new uint256[](1);
+        vm.expectRevert(bytes("PrawnaGateway: blob hash mismatch"));
+        gateway.repostBlobs(bytes32(uint256(1)), indices);
+    }
+
+    function test_repostBlobs_rejectsBadIndex() public {
+        bytes32[] memory hs = _twoHashes();
+        vmb.blobhashes(hs);
+        gateway.setBlobAnchor(bytes32(uint256(1)));
+        vmb.blobhashes(hs);
+        uint256[] memory indices = new uint256[](1);
+        indices[0] = 5;
+        vm.expectRevert(bytes("PrawnaGateway: bad index"));
+        gateway.repostBlobs(bytes32(uint256(1)), indices);
+    }
+
+    function test_repostBlobs_rejectsExtraBlobs() public {
+        bytes32[] memory hs = _twoHashes();
+        vmb.blobhashes(hs);
+        gateway.setBlobAnchor(bytes32(uint256(1)));
+        vmb.blobhashes(hs); // two blobs in tx, but only one index supplied
+        uint256[] memory indices = new uint256[](1);
+        vm.expectRevert(bytes("PrawnaGateway: extra blobs in tx"));
+        gateway.repostBlobs(bytes32(uint256(1)), indices);
+    }
+
+    function test_repostBlobs_requiresExistingAnchor() public {
+        bytes32[] memory hs = _twoHashes();
+        vmb.blobhashes(hs);
+        uint256[] memory indices = new uint256[](1);
+        vm.expectRevert(bytes("PrawnaGateway: wrong blob anchor"));
+        gateway.repostBlobs(bytes32(uint256(1)), indices);
+    }
+
+    function test_setBlobAnchor_clearsRepostLocations() public {
+        bytes32[] memory hs = _twoHashes();
+        vmb.blobhashes(hs);
+        vm.roll(200);
+        gateway.setBlobAnchor(bytes32(uint256(1)));
+        vm.roll(300);
+        bytes32[] memory oneBlob = new bytes32[](1);
+        oneBlob[0] = hs[0];
+        vmb.blobhashes(oneBlob);
+        uint256[] memory indices = new uint256[](1);
+        gateway.repostBlobs(bytes32(uint256(1)), indices);
+        assert(gateway.blobLocationOf(0) == 300);
+        assert(gateway.blobLocationOf(1) == 200);
+        // a brand-new payload resets the per-blob locations to the new block
+        bytes32[] memory one = new bytes32[](1);
+        one[0] = bytes32(uint256(0x99));
+        vmb.blobhashes(one);
+        vm.roll(400);
+        gateway.setBlobAnchor(bytes32(uint256(2)));
+        assert(gateway.blobLocations().length == 1);
+        assert(gateway.blobLocationOf(0) == 400);
+    }
+
     function test_blobAnchorIndependentOfAnchor() public {
         // the code-anchor and the blob-anchor are separate commitments
         gateway.setAnchor(bytes32(uint256(0x1111)));

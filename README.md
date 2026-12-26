@@ -38,6 +38,14 @@ in which the payload is committed by a 32-byte anchor and verified at load.
   Anvil/beacon blob sources).
 - `@prawna/plugin-rolldown` / `@prawna/plugin-vite` — build integrations
   (modes: `dev`, `ipfs`, `onchain`; optional SRI/script-tag loading).
+- `@prawna/repost` — keep EIP-4844 blob payloads alive past the ~18-day
+  prune window. Standalone compartment (only `ethers`/`kzg-wasm`): reads any
+  anchor contract's blob seam, plans liveness from block timestamps, and
+  re-posts the identical blob bytes with `repostBlobs(root, indices)` —
+  permissionless, since the contract forces `blobhash(k)` to equal the
+  anchored hash. `readAnchor`, `blobLiveness` / `staleIndices`, `repostBlobs`,
+  `repostOnce`, `watchReposts`, `beaconBlobSource` / `rpcBlobSource`, plus a
+  `blob-repost` CLI.
 
 ## Contracts
 
@@ -46,8 +54,10 @@ in which the payload is committed by a 32-byte anchor and verified at load.
 - `PrawnaGateway` — UUPS logic contract. Publishes chunks via CREATE2/SSTORE2
   pieces and stores a single `bytes32` anchor committing the whole payload;
   `fetch(bytes32)` (EIP-5219-style) serves chunks. Also carries a blob anchor
-  (`setBlobAnchor` / `extendBlobAnchor` / `blobHashes` / `blobBlocks`) for
-  payloads stored in EIP-4844 blobs.
+  (`setBlobAnchor` / `extendBlobAnchor` / `blobHashes` / `blobBlocks` /
+  `blobLocations`) for payloads stored in EIP-4844 blobs, an in-EVM blob KZG
+  verifier (`verifyBlob`, `BlobKzg.sol`), and a permissionless repost entry
+  point (`repostBlobs`).
 - `PrawnaProxy` — minimal hand-rolled ERC-1967 UUPS proxy.
 
 ## Requirements
