@@ -424,12 +424,13 @@ slots `_repos`=0, `refs`=1, `_blobHashes`=4). Timing: risc0 ~1.0s, Airbender
 **Contract side, landed here**: `contracts/src/BlobGitVerifier.sol` —
 `BlobGitJournal.split/decode/commitOf` (the 96-byte commitment slice + flat tail
 decode, with the length and parallel-array checks) and `BlobGitVerifier`
-(`verifiedState`, `requireRepoRef(journal, repoId, refName, commit)`,
-`requirePackMatches(anchorRoot, packHash)`). The Steel commitment check is
-injected as `ISteelValidator` so prawna carries no import on steel-restole. 14
-Foundry tests, built from the exact journal layout the guest emits (now 25,
-including six Base configID cases and three receipt-check cases: a forged tail
-on a real commitment, a wrong image ID, and a zero image ID).
+(`verifiedState(journal, seal)`, `requireRepoRef(journal, seal, repoId, refName,
+commit)`, `requirePackMatches(anchorRoot, packHash)`). Two checks are injected so
+prawna carries no import on steel-restole: `ISteelValidator` (the block
+commitment) and `ISteelReceiptValidator` + `imageId` (the zkVM receipt that
+authenticates the journal bytes). 25 Foundry tests, built from the exact journal
+layout the guest emits (six Base configID cases and three receipt-check cases: a
+forged tail on a real commitment, a wrong image ID, and a zero image ID).
 
 **CRITICAL: the commitment does NOT authenticate the tail — a receipt check is
 required** (found 2026-12-25 while chasing t-8d6a's reorder note).
