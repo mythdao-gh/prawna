@@ -255,8 +255,17 @@ export async function checkBlobGate(eth, gate, app, opts = {}) {
   let live = liveWord !== 0n;
   const hasAnchor = anchor !== null && !/^0x0+$/.test(anchor);
 
-  // a client-side staleness bound can only tighten the gate's answer
-  if (opts.maxAge !== undefined && locations.length > 0) {
+  // a client-side staleness bound can only tighten the gate's answer.
+  // It must NOT be silently skipped when the per-blob locations are unavailable
+  // (a DataRegistry-backed app): a caller that asked for a stricter bound and
+  // got the gate's looser answer would be an asymmetric default — fail closed.
+  if (opts.maxAge !== undefined) {
+    if (locations.length === 0) {
+      throw new Error(
+        `blobgate: maxAge ${opts.maxAge} requested but the app reports no blob locations ` +
+          `(registry-backed anchor) — the client-side bound cannot be enforced`
+      );
+    }
     const head = await currentBlockNumber(eth);
     const oldest = Math.min(...locations);
     const age = head > oldest ? head - oldest : 0;

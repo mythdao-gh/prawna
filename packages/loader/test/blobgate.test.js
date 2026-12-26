@@ -469,3 +469,24 @@ test("preflightRequireLive: a passing call returns live:true", async () => {
   const res = await preflightRequireLive(preflightEth(), "0xgate", "0xapp");
   assert.equal(res.live, true);
 });
+
+// Asymmetric-default audit (the "does the default push in the conservative
+// direction?" test): a caller's stricter maxAge must NOT be silently skipped
+// when the app has no per-blob locations (a registry-backed anchor) — that
+// would hand back the gate's looser answer for a bound the caller asked for.
+test("checkBlobGate: a client maxAge is refused when the app reports no blob locations", async () => {
+  const eth = {
+    async request({ method, params }) {
+      if (method === "eth_blockNumber") return "0x3e8";
+      const to = params[0].to.toLowerCase();
+      const sel = params[0].data.slice(0, 10);
+      if (to === "0xapp") throw emptyRevert(); // registry-backed: no direct anchor
+      if (to === "0xgate" && sel === SELECTOR.liveness) return "0x" + word(1) + word(0) + word(0);
+      throw new Error(`unexpected ${to} ${sel}`);
+    },
+  };
+  await assert.rejects(
+    () => checkBlobGate(eth, "0xgate", "0xapp", { maxAge: 50 }),
+    /maxAge 50 requested but the app reports no blob locations/
+  );
+});

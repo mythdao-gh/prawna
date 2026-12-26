@@ -197,6 +197,19 @@ not a rewrite.
     window and hand out a grant that outlives the anchor). Both now propagate.
     Same underlying mistake as the false refusal: treating "couldn't read the
     branch condition" as a branch outcome.
+    **A third instance, and the audit method**: corelay's `authorize_cached` had
+    `policy_epoch(...).await.unwrap_or(U256::ZERO)` — the epoch selects which
+    cached denial applies, so a default could match a stale epoch-0 denial
+    after a policy bump *and* record fresh decisions under a fabricated epoch.
+    Fixed (`611aa63`) to propagate. The test that finds these: *does the default
+    push in the conservative direction?* A huge `oldestAge` can only tighten a
+    TTL (safe); a zero epoch or a defaulted `maxAge` can loosen a check (not
+    safe). Applied to prawna: `checkBlobGate` silently skipped a caller's
+    stricter `opts.maxAge` when the app had no per-blob locations (a
+    registry-backed anchor), i.e. returned the gate's looser answer for a bound
+    the caller asked for — now it fails closed with a named error. Remaining
+    defaults in prawna/repost are configuration defaults (`blockTag`,
+    `retentionSeconds`, `blobsPerTx`), not reads that decide a branch.
   - **ordering + authority**: `_requireBlobGate` is a view called before any
     state write, so a refusal leaves `batchCount` and the commit slot untouched
     (pinned by a new messaging test); `setBlobGate` is member-callable and
