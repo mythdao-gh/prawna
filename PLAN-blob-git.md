@@ -177,6 +177,15 @@ not a rewrite.
     throws), and `preflightRequireLive` is the explicit void-call variant with
     the code check + decoded `NoAnchor`/`StaleAnchor` wording. corelay hit this
     in `require_live()` and fixed it the same way (`7295f64`).
+    **The code check must mirror the contract's branch order**: `requireLive`
+    returns early on `!enforced[app]` without touching `app`, so a PARKED group
+    (`setBlobGate(group, gate, anchorApp=0)` — gate set, not enforced) is a
+    legitimate deployment that must NOT be refused. Check the gate's code
+    unconditionally (even a no-op call dispatches to the gate, and a codeless
+    gate is indistinguishable from a pass), read `enforced(app)`, and require
+    the app's code only when enforced. Both sides had the false-refusal
+    (`7295f64` + `28acac0`) and fixed it by gating the app check on `enforced`
+    (corelay `c022bc6`).
   - **ordering + authority**: `_requireBlobGate` is a view called before any
     state write, so a refusal leaves `batchCount` and the commit slot untouched
     (pinned by a new messaging test); `setBlobGate` is member-callable and

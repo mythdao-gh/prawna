@@ -152,8 +152,22 @@ export function requireReturnData(result, bytesNeeded, what) {
  */
 export async function preflightRequireLive(eth, gate, app, opts = {}) {
   const blockTag = opts.blockTag ?? "latest";
+  // the GATE's code is checked unconditionally: even a no-op requireLive has to
+  // dispatch to the gate, and a codeless gate is indistinguishable from a pass.
   await requireContractCode(eth, gate, "gate", blockTag);
-  await requireContractCode(eth, app, "anchor app", blockTag);
+  // the APP is only reached when the gate enforces it — `requireLive` returns
+  // early on `!enforced[app]` without touching `app`, so a parked group (gate
+  // set, not enforced, app zero/expired) is a legitimate deployment and must
+  // NOT be refused. Mirror the contract's branch order: read `enforced`, and
+  // only then require the app's code.
+  const enforcedRes = await eth.request({
+    method: "eth_call",
+    params: [{ to: gate, data: SELECTOR.enforced + addrWord(app) }, blockTag],
+  });
+  requireReturnData(enforcedRes, 32, "enforced(address)");
+  if (BigInt(enforcedRes) !== 0n) {
+    await requireContractCode(eth, app, "anchor app", blockTag);
+  }
   const data = SELECTOR.requireLive + addrWord(app);
   try {
     await eth.request({ method: "eth_call", params: [{ to: gate, data }, blockTag] });

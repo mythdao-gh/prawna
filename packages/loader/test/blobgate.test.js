@@ -395,17 +395,53 @@ test("preflightRequireLive: a codeless gate is a hard error, not a pass", async 
   );
 });
 
-test("preflightRequireLive: a codeless anchor app is an error too", async () => {
-  const { preflightRequireLive } = await import("../src/blobgate.js");
-  const eth = {
+/// An eth fake for preflightRequireLive: contract code for the gate (and
+/// optionally the app), plus the enforced(app) word. `onRequireLive` decides
+/// what the void requireLive call does.
+function preflightEth({ gateCode = "0x6080", appCode = "0x6080", enforced = true, onRequireLive } = {}) {
+  return {
     async request({ method, params }) {
-      if (method === "eth_getCode") return params[0] === "0xgate" ? "0x6080" : "0x";
-      throw new Error("unexpected");
+      if (method === "eth_getCode") {
+        return params[0] === "0xgate" ? gateCode : appCode;
+      }
+      if (method === "eth_call") {
+        const sel = params[0].data.slice(0, 10);
+        if (sel === SELECTOR.enforced) return "0x" + word(enforced ? 1 : 0);
+        if (sel === SELECTOR.requireLive) {
+          if (onRequireLive) return onRequireLive();
+          return "0x";
+        }
+      }
+      throw new Error(`unexpected ${method} ${params?.[0]?.data ?? ""}`);
     },
   };
+}
+
+test("preflightRequireLive: a codeless anchor app is an error when the gate enforces it", async () => {
+  const { preflightRequireLive } = await import("../src/blobgate.js");
+  const eth = preflightEth({ appCode: "0x", enforced: true });
   await assert.rejects(
     () => preflightRequireLive(eth, "0xgate", "0xapp"),
     (e) => e.code === "no-code" && /anchor app/.test(e.message)
+  );
+});
+
+// The false-refusal case: `requireLive` returns early on !enforced[app] without
+// touching `app`, so a PARKED group (gate set, not enforced, app zero) is a
+// legitimate deployment. The preflight must not require the app's code then.
+test("preflightRequireLive: a parked group (not enforced, codeless/zero app) PASSES", async () => {
+  const { preflightRequireLive } = await import("../src/blobgate.js");
+  const eth = preflightEth({ appCode: "0x", enforced: false });
+  const res = await preflightRequireLive(eth, "0xgate", "0x0000000000000000000000000000000000000000");
+  assert.equal(res.live, true);
+});
+
+test("preflightRequireLive: a codeless gate is still rejected even when not enforced", async () => {
+  const { preflightRequireLive } = await import("../src/blobgate.js");
+  const eth = preflightEth({ gateCode: "0x", enforced: false });
+  await assert.rejects(
+    () => preflightRequireLive(eth, "0xgate", "0xapp"),
+    (e) => e.code === "no-code" && /gate/.test(e.message)
   );
 });
 
@@ -413,13 +449,7 @@ test("preflightRequireLive: a revert maps to the same wording as the on-chain er
   const { preflightRequireLive } = await import("../src/blobgate.js");
   const addr = "a11ce00000000000000000000000000000000000";
   const noAnchor = { code: 3, data: "0xf3980b48" + addr.padStart(64, "0"), message: "execution reverted" };
-  const eth = {
-    async request({ method }) {
-      if (method === "eth_getCode") return "0x6080";
-      if (method === "eth_call") throw noAnchor;
-      throw new Error("unexpected");
-    },
-  };
+  const eth = preflightEth({ onRequireLive: () => { throw noAnchor; } });
   await assert.rejects(
     () => preflightRequireLive(eth, "0xgate", "0xapp"),
     (e) => e.code === "unanchored" && /BlobGate\.NoAnchor/.test(e.message)
@@ -427,13 +457,7 @@ test("preflightRequireLive: a revert maps to the same wording as the on-chain er
 
   const staleBody = "0x261c1361" + "aa".repeat(20).padStart(64, "0") +
     (5).toString(16).padStart(64, "0") + (65536).toString(16).padStart(64, "0");
-  const eth2 = {
-    async request({ method }) {
-      if (method === "eth_getCode") return "0x6080";
-      if (method === "eth_call") throw { code: 3, data: staleBody, message: "execution reverted" };
-      throw new Error("unexpected");
-    },
-  };
+  const eth2 = preflightEth({ onRequireLive: () => { throw { code: 3, data: staleBody, message: "execution reverted" }; } });
   await assert.rejects(
     () => preflightRequireLive(eth2, "0xgate", "0xapp"),
     (e) => e.code === "stale" && /oldest blob location 5, max 65536/.test(e.message) && /StaleAnchor/.test(e.message)
@@ -442,13 +466,6 @@ test("preflightRequireLive: a revert maps to the same wording as the on-chain er
 
 test("preflightRequireLive: a passing call returns live:true", async () => {
   const { preflightRequireLive } = await import("../src/blobgate.js");
-  const eth = {
-    async request({ method }) {
-      if (method === "eth_getCode") return "0x6080";
-      if (method === "eth_call") return "0x"; // void success
-      throw new Error("unexpected");
-    },
-  };
-  const res = await preflightRequireLive(eth, "0xgate", "0xapp");
+  const res = await preflightRequireLive(preflightEth(), "0xgate", "0xapp");
   assert.equal(res.live, true);
 });
