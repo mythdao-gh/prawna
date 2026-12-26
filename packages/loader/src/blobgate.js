@@ -32,6 +32,62 @@ export const SELECTOR = {
   blobLocations: "0xceda4c9b", // blobLocations()
 };
 
+/// Custom-error selectors, pinned across repos (corelay decodes the same two
+/// from the revert text in its Rust adapter — src/blob_gate.rs): a refusal must
+/// say the same thing on both ends.
+export const ERROR_SELECTOR = {
+  NoAnchor: "0xf3980b48", // NoAnchor(address)
+  StaleAnchor: "0x261c1361", // StaleAnchor(address,uint256,uint256)
+};
+
+/**
+ * Decode a BlobGate revert, or null for any other revert data (never mislabel a
+ * non-gate failure as a refusal). Mirrors corelay's two decoders
+ * (`extract_revert_text` + `decode_custom_error_text`): two shapes reach a
+ * client from eth_call:
+ *   - raw revert data, or an RPC message with `data: "0x..."` → full ABI
+ *     arguments are available (`{name, app, oldest?, maxAge?}`);
+ *   - a text form `custom error 0x<sel>: <args>` → only the selector is
+ *     reliable; args are left undefined (`{name}`).
+ */
+export function decodeBlobGateError(errOrData) {
+  let text;
+  if (typeof errOrData === "string") text = errOrData;
+  else if (errOrData && typeof errOrData === "object") {
+    text = [errOrData.data, errOrData.message, errOrData.error?.data, errOrData.error?.message]
+      .filter(Boolean)
+      .join(" ");
+  } else return null;
+
+  // 1) a full hex blob (raw revert data or data: "0x...")
+  const dataMatch = text.match(/(?:data:\s*"|^\s*)(0x[0-9a-fA-F]{8,})/);
+  if (dataMatch) {
+    const hex = dataMatch[1];
+    const sel = hex.slice(0, 10).toLowerCase();
+    const body = hex.slice(10);
+    if (sel === ERROR_SELECTOR.NoAnchor && body.length >= 64) {
+      return { name: "NoAnchor", app: "0x" + body.slice(24, 64).toLowerCase() };
+    }
+    if (sel === ERROR_SELECTOR.StaleAnchor && body.length >= 192) {
+      return {
+        name: "StaleAnchor",
+        app: "0x" + body.slice(24, 64).toLowerCase(),
+        oldest: Number(BigInt("0x" + body.slice(64, 128))),
+        maxAge: Number(BigInt("0x" + body.slice(128, 192))),
+      };
+    }
+    return null; // some other revert data
+  }
+  // 2) the text form: "custom error 0x<sel>" (args are textual, not reliable)
+  const selMatch = text.match(/custom error (0x[0-9a-fA-F]{8})/);
+  if (selMatch) {
+    const sel = selMatch[1].toLowerCase();
+    if (sel === ERROR_SELECTOR.NoAnchor) return { name: "NoAnchor" };
+    if (sel === ERROR_SELECTOR.StaleAnchor) return { name: "StaleAnchor" };
+  }
+  return null;
+}
+
 /// ~18 days of blob availability: 4096 epochs × 32 slots.
 export const BLOB_DA_HORIZON_BLOCKS = 4096 * 32;
 /// BlobGate.DEFAULT_MAX_AGE — half the horizon.

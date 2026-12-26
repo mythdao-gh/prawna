@@ -177,3 +177,36 @@ test("readGatePolicy: reads enforced + maxAgeOf, defaulting maxAge when zero", a
   assert.equal(p.enforced, true);
   assert.equal(p.maxAge, DEFAULT_MAX_AGE_BLOCKS);
 });
+
+// Cross-repo revert decoding: corelay decodes the same two custom errors from
+// the revert text; a refusal must name the same thing on both ends.
+test("decodeBlobGateError: decodes NoAnchor and StaleAnchor from raw data or RPC text", async () => {
+  const { decodeBlobGateError, ERROR_SELECTOR } = await import("../src/blobgate.js");
+  assert.equal(ERROR_SELECTOR.NoAnchor, "0xf3980b48");
+  assert.equal(ERROR_SELECTOR.StaleAnchor, "0x261c1361");
+
+  const addr = "a11ce00000000000000000000000000000000000";
+  // NoAnchor(address)
+  const noAnchor = "0xf3980b48" + addr.padStart(64, "0");
+  const d1 = decodeBlobGateError(noAnchor);
+  assert.equal(d1.name, "NoAnchor");
+  assert.equal(d1.app, "0x" + addr);
+  // from an RPC error message with a data: field (the shape alloy surfaces)
+  const d2 = decodeBlobGateError(`execution reverted, data: "${noAnchor}"`);
+  assert.equal(d2.name, "NoAnchor");
+  // StaleAnchor(address,uint256,uint256)
+  const stale =
+    "0x261c1361" +
+    addr.padStart(64, "0") +
+    (5).toString(16).padStart(64, "0") +
+    (65536).toString(16).padStart(64, "0");
+  // the text form carries the selector reliably but not the ABI args
+  const d3 = decodeBlobGateError(`execution reverted: custom error 0x261c1361: 0x${addr}..., 5, 65536`);
+  assert.equal(d3.name, "StaleAnchor");
+  assert.equal(d3.oldest, undefined, "text form has no ABI args (matches corelay)");
+  const d4 = decodeBlobGateError({ data: stale, message: "reverted" });
+  assert.equal(d4.name, "StaleAnchor");
+  // any other revert is NOT mislabelled as a gate refusal
+  assert.equal(decodeBlobGateError("0xdeadbeef"), null);
+  assert.equal(decodeBlobGateError("some unrelated error"), null);
+});

@@ -119,6 +119,29 @@ not a rewrite.
     `blobLocations` and `block.number` **public inputs** of any batch proof — so
     a "this batch was valid" verdict could no longer be derived from calldata
     alone.
+- **corelay: chat path integrated** (`f76597a`, pins `6ad651a`) — `chat::transmit`
+  calls `preflight_group_blob_gate` before sealing: reads `gateOf`/`anchorAppOf`
+  (an unknown selector on a pre-`6ad651a` registry is treated as "no gate",
+  since the feature is opt-in), then `BlobGate.requireLive(anchorApp)` before
+  signing, so a dead anchor is refused at zero gas with the same wording as the
+  on-chain revert. `scripts/group-blob-gate-smoke.sh` proves a blocked send
+  leaves `batchCount` at 0 and the message absent from canonical history.
+  Two notes it left, both acted on here:
+  - **revert decoding**: alloy 1.8.3's typed `provider.call()` keeps revert
+    bytes only in the Display text, so corelay decodes from raw `eth_call`
+    text — `extract_revert_text` (`data: "0x…"`) and
+    `decode_custom_error_text` (`custom error 0x<sel>:`), with
+    `NoAnchor(address)` = `0xf3980b48` and
+    `StaleAnchor(address,uint256,uint256)` = `0x261c1361`, pinned on both sides
+    (`blobgate.js`'s `ERROR_SELECTOR`/`decodeBlobGateError` mirrors both
+    decoders); revert data that is neither is never mislabelled as a refusal.
+  - **ordering + authority**: `_requireBlobGate` is a view called before any
+    state write, so a refusal leaves `batchCount` and the commit slot untouched
+    (pinned by a new messaging test); `setBlobGate` is member-callable and
+    passing zero addresses *disables* the gate — a member-collective policy,
+    not an owner-enforced invariant, which the NatSpec now says explicitly
+    (a consumer needing "the gate is on" as a guarantee reads `gateOf` at the
+    block it reads the batch).
 - **messaging: LANDED** (`6ad651a` in mythdao-gh/messaging) — `GroupRegistry`
   gains `IBlobGate` (by name, no prawna import), per-group `gateOf` /
   `anchorAppOf`, a member-callable `setBlobGate(groupId, gate, anchorApp)`, and
