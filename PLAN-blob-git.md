@@ -1,6 +1,6 @@
 # PLAN: blob-gated apps + Git hosting over the blob anchor system
 
-Status: draft v1 · 2026-12-25
+Status: draft v2 · 2026-12-25 (§3.4 corrected after steel-restole review)
 Depends on: `contracts/src/BlobKzg.sol`, `contracts/src/BlobGate.sol`,
 `@prawna/repost`, the `PRAWNAB1` blob payload, `crates/prawna-blob` (Rust).
 
@@ -155,25 +155,93 @@ protocol):
 ### 3.4 Public accessibility via Steel proofs
 
 A public reader should not have to trust the RPC that answered the ref lookup.
-The Steel path (steel-restole) proves *state*, then `revm` executes a view call
-inside the guest against that proven state:
+The Steel path (steel-restole, verified 2026-12-25 by its owner against exactly
+this contract shape — `crates/steel-core/tests/blobgit_read.rs`, commit
+`edcd98a`) proves *state*; `revm` then runs the view call inside the guest
+against that proven state.
 
-- guest reads the repo's ref table + anchor (an EIP-1186 storage proof against
-  a block hash committed in the journal — Steel's existing `EthEvmEnv` /
-  `Contract::new(...).call_builder(...)`), runs `refs(repoId)` (or the anchor's
-  `blobAnchor()`/`blobLocations()`) through its revm view call, and commits
-  the 96-byte `Steel` commitment `(id, digest, configID)`;
-- the on-chain `Steel.sol` verifier checks the commitment; a reader who wants
-  "repo R at block N says ref X is commit C" calls the verifier instead of an
-  RPC. This is the same pattern steel-restole already runs (block/beacon/
-  history inputs, three backends);
-- the blob bytes themselves are fetched by versioned hash (any source) and
-  checked against `sha256(pack) == blobAnchor` (or the full KZG check), so the
-  Steel proof over *state* plus the content hash over *data* is a complete
-  public-read verification with no trusted RPC.
-- Cost note: Steel proves EVM state reads, not 400 KB of blob bytes, so the
-  split is: Steel = "this repo's refs/anchor are what the chain says at block
-  N"; hash/KZG = "these bytes are that anchor".
+**The four-step guest flow** (the oracle pattern; do NOT hand-build
+`EthEvmInput` — a partial input panics with `MPT: Unresolved node access` when
+the call touches an unproven slot):
+
+1. `EthOracleEnv::<_, CborCodec>::init(STEEL_TEST_PRAGUE_CHAIN_SPEC, OracleBlockId::Latest, transport)`
+   — host resolves the header and returns the `Commitment`.
+2. Run the view calls against that env (`SteelGuestEnv::call(addr, &SolCall)`);
+   every state access goes over the oracle as a raw value. No host preflight.
+3. `let mut env = oracle_env.finalize()?;` — host returns a `ProofDb` for
+   *exactly* the served access set; the guest validates EIP-1186 proofs against
+   the committed block.
+4. Re-run the same calls against `env`, assert they match, then commit.
+
+**The journal must carry the answer, not just the block.** This is the design
+corner that has to be settled up front: a `Steel.Commitment` is
+`(uint256 id, bytes32 digest, bytes32 configID)` — version 0 means
+`id` = block number, `digest` = block hash. **It binds the block and nothing
+else.** `Steel.validateCommitment` returns a bool about that commitment; it has
+no idea what a repo or a ref is. So:
+
+- the guest's journal is `96-byte Steel commitment ‖ refs payload` (the way
+  steel-restole's conformance guest appends its call result), e.g.
+  `(repoId, refName, commitHash, anchorRoot, blobCount)` or a bounded
+  `refsBatch` result;
+- the on-chain verifier **decodes the appended bytes and asserts them** — the
+  contract is what answers "did this proof say ref X is commit C", because the
+  commitment alone cannot;
+- `Steel.sol` stays unmodified; the appended payload is the consumer contract's
+  business (a `BlobGitVerifier` that calls `validateCommitment` then checks the
+  tail).
+
+**The block window is a hard limit, so pick a recent block.** Do not read
+archival state through `Steel.validateCommitment`:
+`Steel.validateBlockCommitment` calls `Blockhash.blockHash(number)`, which
+serves 256 blocks from `BLOCKHASH` and 257..8191 from the EIP-2935 history ring
+buffer, then **reverts `InvalidCommitmentBlockNumber`**. That is roughly the
+last 27 hours at 12 s blocks. Beacon commitments (`version == 1`) have a
+comparable bounded window (EIP-4788) and `Gateway.validateBeaconCommitment`
+reverts once the timestamp is evicted. There is no unbounded archival
+commitment in this codebase (`HistoryCommit` walks a beacon state forward but is
+itself bounded by `HISTORY_SERVE_WINDOW`). Consequences for the design:
+
+- "repo R **as of the block it was just pushed/updated**" is fine — use
+  `OracleBlockId::Latest` or a pinned recent block;
+- "repo R as of last month" is **not** provable this way; the answer is to
+  re-prove against a recent block (the ref table is current state, so a recent
+  read is what a git fetch wants anyway), or to commit ref history into the
+  anchor payload itself rather than relying on archival state proofs;
+- the oracle protocol v1 only commits **block (V0)**. Beacon/history work
+  through the direct `EthEvmInput` path (conformance fixtures exist for all
+  three); wiring the oracle `Init` to accept V1 is a small upstream change.
+
+**Nested mapping refs are a non-issue** (verified against this exact shape:
+`mapping(uint256 => mapping(bytes32 => bytes32)) public refs` with a
+`refsBatch(repoId, bytes32[] names)` view). The guest never computes a storage
+proof: revm's `SLOAD` asks the DB for an already-hashed slot, the oracle records
+the `(address, slot)` pair, and the host fetches `eth_getProof` for those keys —
+keccak derivation happens in EVM bytecode, not in the proof layer. One batched
+view call that touches N refs is better than N calls (one tx, one proof per
+touched account). Two practical bounds: `eth_getProof` is chunked at 1000
+storage keys per request (no correctness cliff), and the witness grows with
+slots × trie depth, so keep `refsBatch` bounded and paginate for large ref
+tables. Use `bytes32` ref names (a single-word mapping key) rather than `string`.
+
+**Blob/anchor half.** `blobAnchor` / `blobLocations` are plain storage reads
+and fit the same recipe. The blob bytes are fetched by versioned hash (any
+source) and checked with `sha256(pack) == blobAnchor`, so **Steel proves the
+refs/anchor state at a recent block and the hash proves the bytes are that
+anchor**. Two verified facts worth recording:
+
+- the EIP-4844 point-evaluation precompile (`0x0a`) **works inside a Steel
+  guest** (revm's arkworks BLS12-381 fallback; no `c-kzg`/`blst` build) and
+  returns the same 64 bytes as on the host — `crates/steel-core/tests/kzg_precompile.rs`.
+  So the KZG check *can* run in-guest instead of paying ~3M gas to
+  `BlobKzg.sol`, at the cost of guest cycles.
+- **a Steel guest cannot currently see the block's blob versioned hashes.**
+  `to_block_env` wires `excess_blob_gas` but the type-3 tx `blob_versioned_hashes`
+  list is not in the proof set, and `blobhash(i)` inside guest revm needs it.
+  So "this commitment belongs to block N" is a small upstream addition to
+  `to_block_env`; until then, bind the versioned hash through the **anchor
+  contract's own storage** (which is exactly what `blobHashes()` is), and check
+  the blob bytes against it off-guest / in-guest by hash.
 
 ### 3.5 What already exists vs. what is new
 
@@ -194,9 +262,13 @@ New work (ordered):
    `@prawna/repost` directly).
 3. Rust: `crates/prawna-blob` client helpers for fetching/verifying a repo
    payload (so a backend or a corelay-style node can read a repo without JS).
-4. Steel guest: a repo-state view (`refs` + `blobAnchor` + `blobLocations`)
-   committed as a Steel journal; on-chain check via the existing Steel
-   verifier.
+4. Steel guest: a repo-state view (`refsBatch` + `blobAnchor` +
+   `blobLocations`) whose journal is the 96-byte Steel commitment **followed by
+   the refs/anchor payload**, plus a `BlobGitVerifier` contract that checks the
+   commitment and then asserts the appended payload. Read a *recent* block
+   (≤8191 blocks / beacon ≤27 h); archival reads are not provable through
+   `Steel.validateCommitment`. steel-restole's `blobgit_read.rs` is the worked
+   example; the guest seam is `steel-guest-test::app<E: SteelGuestEnv>`.
 5. Repost integration: the pack's anchor is registered with `@prawna/repost`;
    a repo is only "publicly fetchable" while its oldest blob is inside
    `BlobGate.DEFAULT_MAX_AGE`.
@@ -208,3 +280,24 @@ A 1 MB repo is ~8.3 blobs ≈ $0.015 at the observed mainnet blob base fee
 update is one small transaction plus the blob gas; push authorization is one
 signature; a public read is a Steel proof over the ref state plus a hash check
 over the pack. Most repos fit in one or a few blobs.
+
+## 4. Change log
+
+- **v2 (2026-12-25)** — §3.4 rewritten after steel-restole reviewed the design
+  against a real reference implementation (`crates/steel-core/tests/blobgit_read.rs`,
+  `edcd98a`) and a KZG-in-guest test (`kzg_precompile.rs`):
+  - **the journal must append the refs/anchor payload**, because
+    `Steel.Commitment` is `(id, digest, configID)` and binds only the block —
+    `Steel.validateCommitment` cannot tell a verifier what a repo's refs are;
+  - **no archival reads**: `validateBlockCommitment` reverts past ~8191 blocks
+    (EIP-2935 window, ~27 h), and beacon commitments are bounded too, so the
+    public read is "repo as of a recent block", not "as of last month";
+  - confirmed the nested-mapping refs need no special handling (revm SLOAD →
+    oracle records the pre-hashed slot → host fetches `eth_getProof`), and that
+    a batched `refsBatch` is the right shape; keep it bounded, use `bytes32` names;
+  - confirmed the 0x0a precompile works inside a Steel guest, and that a guest
+    currently **cannot** see a block's blob versioned hashes (so bind the
+    versioned hash via the anchor contract's `blobHashes()` storage, not via
+    `blobhash(i)` in-guest).
+- v1 (2026-12-25) — initial: blob gate summary, messaging/corelay adapters, Git
+  over blobs with refs on-chain and Steel public reads.
