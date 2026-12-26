@@ -273,6 +273,12 @@ not a rewrite.
     comment that *explains* a fixed bug ("authorize_cached would read
     SystemTime::now() separately") matches as the bug. Re-run over prawna with
     comments stripped: same clean result.
+    **Both sides keep their own copy of the rule**: corelay's
+    `docs/GATE-PREFLIGHT-RULES.md` (commit `ea8c6d3`) carries the same rule
+    sentence, the three tells, the eight-instance table with each repo and
+    fix shape, this negative-TTL exception, and the frozen selector table; it
+    is the reference a new consumer reads before adding a gate adapter. This
+    section is prawna's side of the same record.
   - **ordering + authority**: `_requireBlobGate` is a view called before any
     state write, so a refusal leaves `batchCount` and the commit slot untouched
     (pinned by a new messaging test); `setBlobGate` is member-callable and
