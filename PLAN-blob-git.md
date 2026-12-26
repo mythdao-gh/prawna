@@ -427,9 +427,18 @@ decode, with the length and parallel-array checks) and `BlobGitVerifier`
 (`verifiedState`, `requireRepoRef(journal, repoId, refName, commit)`,
 `requirePackMatches(anchorRoot, packHash)`). The Steel commitment check is
 injected as `ISteelValidator` so prawna carries no import on steel-restole. 14
-Foundry tests, built from the exact journal layout the guest emits (now 20,
+Foundry tests, built from the exact journal layout the guest emits (now 22,
 including six Base configID cases: both projected digests accepted, both
 upstream OP-steel digests and any foreign digest refused).
+
+**A tail extension is NOT fail-closed by `abi.decode`** (found by probing it):
+`abi.decode` ignores trailing data, so a journal whose tail gained a sixth
+field (e.g. `blobLocations`) decodes as if the field were absent — verified:
+an *appended* field yields the same five values, while an *inserted* one
+reverts. `BlobGitJournal.decode` now re-encodes the decoded struct and
+requires `tail.length` to equal it (`TrailingData`), so growing the tail is a
+deliberate joint edit between the guest and this decoder rather than a silent
+change. Both reorderings are pinned by tests.
 
 **Target chain — resolved (steel-restole `2bf9b76`).** `BASE_MAINNET_CHAIN_SPEC`
 (8453) and `BASE_SEPOLIA_CHAIN_SPEC` (84532) exist; a guest run on chain id
@@ -608,8 +617,9 @@ hash. Most repos fit in one or a few blobs.
   upstream's — pinned in `BlobGitVerifier.t.sol` with the "don't mix provers"
   rule (both upstream OP-steel digests as explicit negatives, `52232df`), the
   two projection gaps (RIP-7212 0x100 pre-Azul; OP tx semantics), and the
-  anvil `--network ethereum` harness note. 20 Foundry tests in the verifier
-  suite (126 across prawna).
+  anvil `--network ethereum` harness note; plus the tail-strictness rule
+  (`abi.decode` ignores trailing data, so a grown tail would silently decode —
+  now rejected). 22 Foundry tests in the verifier suite (128 across prawna).
 - **v4 (2026-12-25)** — steel-restole's guest landed (`dee88c0`) on risc0/Ziren/
   Airbender; §3.4 records the FINAL journal layout (flat `abi_encode_params`
   tail, plus `blobHashes`, two parallel arrays), the `BlobGitRead` seam, the

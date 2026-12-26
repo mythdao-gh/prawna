@@ -311,4 +311,32 @@ contract BlobGitVerifierTest {
         vm.expectRevert();
         verifier.verifiedState(_goodJournal()); // prague-config
     }
+
+    // ── tail strictness: a grown tail must fail, not silently decode ──────
+
+    /// `abi.decode` ignores trailing data, so without the length check a
+    /// journal whose tail gained a sixth field (e.g. blobLocations) would
+    /// decode as if the field were absent — a silent change. Guard it.
+    function test_verifiedState_rejectsTailWithTrailingData() public {
+        bytes32[] memory a = _one(REF_MAIN);
+        bytes32[] memory c = _one(COMMIT_MAIN);
+        bytes32[] memory h = _one(BLOB_1);
+        bytes memory commitment = abi.encode(uint256(1000), keccak256("block-1000-hash"), keccak256("prague-config"));
+        // SIX fields: the canonical five plus an appended extra word
+        bytes memory tail6 = abi.encode(REPO_ID, ANCHOR, a, c, h, uint256(12345));
+        vm.expectRevert();
+        verifier.verifiedState(bytes.concat(commitment, tail6));
+    }
+
+    /// An *inserted* field already reverts in abi.decode (arrays read from the
+    /// wrong offsets), so both reorderings fail closed.
+    function test_verifiedState_rejectsTailWithInsertedField() public {
+        bytes32[] memory a = _one(REF_MAIN);
+        bytes32[] memory c = _one(COMMIT_MAIN);
+        bytes32[] memory h = _one(BLOB_1);
+        bytes memory commitment = abi.encode(uint256(1000), keccak256("block-1000-hash"), keccak256("prague-config"));
+        bytes memory tailIns = abi.encode(REPO_ID, ANCHOR, uint256(12345), a, c, h);
+        vm.expectRevert();
+        verifier.verifiedState(bytes.concat(commitment, tailIns));
+    }
 }

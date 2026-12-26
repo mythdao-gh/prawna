@@ -34,6 +34,7 @@ library BlobGitJournal {
 
     error JournalTooShort(uint256 length);
     error RefArrayLengths(uint256 names, uint256 commits);
+    error TrailingData(uint256 expected, uint256 actual);
 
     /// @notice Split a journal into its 96-byte commitment and its flat tail.
     function split(bytes calldata journal)
@@ -47,12 +48,20 @@ library BlobGitJournal {
     }
 
     /// @notice Decode the tail into the repo state it proves.
+    /// @dev `abi.decode` IGNORES trailing data, so a journal whose tail gained a
+    /// sixth field would decode as if the field were absent (verified: an
+    /// appended field yields the same five values, while an inserted one
+    /// reverts). That makes a tail extension a silent change — reject any
+    /// trailing bytes so growing the tail is a deliberate joint edit between
+    /// the guest and this decoder.
     function decode(bytes memory tail) internal pure returns (RepoState memory s) {
         (s.repoId, s.anchorRoot, s.refNames, s.commits, s.blobHashes) =
             abi.decode(tail, (uint256, bytes32, bytes32[], bytes32[], bytes32[]));
         if (s.refNames.length != s.commits.length) {
             revert RefArrayLengths(s.refNames.length, s.commits.length);
         }
+        uint256 expected = abi.encode(s.repoId, s.anchorRoot, s.refNames, s.commits, s.blobHashes).length;
+        if (tail.length != expected) revert TrailingData(expected, tail.length);
     }
 
     /// @notice The commit a proof says `refName` is at (zero if not mentioned).
