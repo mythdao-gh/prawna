@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {ChunkLib} from "./ChunkLib.sol";
+import {BlobKzg} from "./BlobKzg.sol";
 
 /// @title PrawnaGateway — upgradeable on-chain module server (PLAN.md R-4).
 /// @notice UUPS-style upgradeable logic contract behind an ERC-1967 proxy.
@@ -153,6 +154,36 @@ contract PrawnaGateway {
     /// @notice O-7: number of blobs in the current blob payload.
     function blobCount() external view returns (uint256) {
         return _blobHashes.length;
+    }
+
+    /// @notice O-7: verify a blob against the on-chain blob commitment.
+    /// Runs the EIP-4844 blob KZG proof check entirely in the EVM (SHA-256
+    /// Fiat–Shamir challenge, barycentric evaluation via `mulmod`, and the
+    /// 0x0a point-evaluation precompile). Returns the blob's versioned hash
+    /// if it is one of the anchors committed by `setBlobAnchor` and the KZG
+    /// proof is valid; reverts otherwise. This is the on-chain "this blob is
+    /// the one the anchor committed to" check — no zkVM, no trusted blob
+    /// source: anyone can post the blob and its 48-byte commitment + proof.
+    function verifyBlob(bytes calldata blob, bytes calldata commitment, bytes calldata proof)
+        external
+        view
+        returns (bytes32 vh)
+    {
+        vh = BlobKzg.verifyBlobKzgProof(blob, commitment, proof);
+        require(_isAnchoredBlob(vh), "PrawnaGateway: blob not in anchor");
+    }
+
+    /// @notice O-7: whether `vh` is one of the versioned hashes committed by
+    /// the current blob anchor.
+    function isAnchoredBlob(bytes32 vh) external view returns (bool) {
+        return _isAnchoredBlob(vh);
+    }
+
+    function _isAnchoredBlob(bytes32 vh) internal view returns (bool) {
+        for (uint256 i = 0; i < _blobHashes.length; i++) {
+            if (_blobHashes[i] == vh) return true;
+        }
+        return false;
     }
 
     /// Collect blobhash(0..) of the current transaction into `_blobHashes`.

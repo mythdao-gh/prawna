@@ -214,6 +214,118 @@ export async function loadFromBlobs(entryId, gatewayAddress, eth, blobSource) {
   return namespaces.get(entryId);
 }
 
+// ---------------------------------------------------------------------------
+// O-7 verified read path: the blob's KZG proof is checked IN THE EVM
+// (gateway.verifyBlob runs the EIP-4844 blob-KZG check with sha256 + mulmod +
+// the 0x0a point-evaluation precompile) via a single eth_call. No zkVM, no
+// trust in the blob source: the chain itself confirms the blob matches the
+// anchored versioned hash.
+// ---------------------------------------------------------------------------
+
+const VERIFY_BLOB_SELECTOR = "0xc3ec803e"; // verifyBlob(bytes,bytes,bytes)
+
+// ABI-encode verifyBlob(bytes blob, bytes commitment, bytes proof) with the
+// hand-rolled encoder (O-3, no ethers on the runtime path).
+function encodeVerifyBlob(blob, commitment, proof) {
+  const parts = [blob, commitment, proof].map((x) => (typeof x === "string" ? hexToBytes(x) : x));
+  const headLen = 3 * 32;
+  let off = headLen;
+  const heads = [];
+  const tails = [];
+  for (const p of parts) {
+    heads.push(off.toString(16).padStart(64, "0"));
+    const lenWord = p.length.toString(16).padStart(64, "0");
+    let data = "";
+    for (let i = 0; i < p.length; i++) data += p[i].toString(16).padStart(2, "0");
+    const padded = data.padEnd(Math.ceil(data.length / 64) * 64, "0");
+    tails.push(lenWord + padded);
+    off += 32 + padded.length / 2;
+  }
+  return VERIFY_BLOB_SELECTOR + heads.join("") + tails.join("");
+}
+
+function hexToBytes(hex) {
+  const h = hex.startsWith("0x") ? hex.slice(2) : hex;
+  const out = new Uint8Array(h.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+/**
+ * O-7: load the chunk graph committed to EIP-4844 blobs, with each blob's KZG
+ * proof verified in the EVM via gateway.verifyBlob.
+ *
+ * `blobSource` must supply, for each versioned hash, the blob bytes plus its
+ * 48-byte KZG commitment and 48-byte KZG proof (getBlobSidecar; the beacon API
+ * returns `kzg_commitment` / `kzg_proof` in each sidecar).
+ *
+ * @param {string} entryId
+ * @param {string} gatewayAddress
+ * @param {{ request: Function }} eth EIP-1193 provider (eth_call)
+ * @param {{ getBlobSidecar(vh: string, ctx?: {blocks: number[]}): Promise<{blob: Uint8Array|string, commitment: string, proof: string}> }} blobSource
+ */
+export async function loadFromBlobsVerified(entryId, gatewayAddress, eth, blobSource) {
+  const call = async (data) =>
+    eth.request({ method: "eth_call", params: [{ to: gatewayAddress, data }, "latest"] });
+
+  const anchorHex = decodeBytes32(await call(BLOB_ANCHOR_SELECTOR));
+  if (/^0+$/.test(anchorHex)) throw new Error("prawna: no blob anchor set on gateway");
+  const hashes = decodeBytes32Array(await call(BLOB_HASHES_SELECTOR));
+  if (hashes.length === 0) throw new Error("prawna: blob anchor set but no blob hashes");
+  const blocks = decodeUintArray(await call(BLOB_BLOCKS_SELECTOR));
+
+  const blobs = [];
+  for (const h of hashes) {
+    const sidecar = await blobSource.getBlobSidecar(h, { blocks });
+    const blob = typeof sidecar.blob === "string" ? hexToBytes(sidecar.blob) : sidecar.blob;
+    // verify the blob KZG proof in the EVM against the on-chain anchor
+    const data = encodeVerifyBlob(blob, sidecar.commitment, sidecar.proof);
+    let result;
+    try {
+      result = await call(data);
+    } catch (err) {
+      throw new Error(`prawna: blob ${h} failed in-EVM KZG verification: ${err.message ?? err}`);
+    }
+    const returned = "0x" + decodeBytes32(result);
+    if (returned !== h.toLowerCase()) {
+      throw new Error(`prawna: blob verification returned ${returned} != anchor ${h}`);
+    }
+    blobs.push(blob);
+  }
+
+  const bytes = new Uint8Array(blobs.length * 4096 * 31);
+  let pos = 0;
+  for (const blob of blobs) {
+    for (let e = 0; e < 4096; e++) {
+      bytes.set(blob.subarray(e * 32 + 1, e * 32 + 32), pos);
+      pos += 31;
+    }
+  }
+  const { manifestBytes, manifest, chunks } = decodeBlobPayloadBytes(bytes);
+  const root = await sha256Hex(manifestBytes);
+  if (root !== anchorHex) {
+    throw new Error(`prawna: blob anchor mismatch — payload root ${root} != chain root ${anchorHex}`);
+  }
+  if (manifest.entry !== entryId) {
+    throw new Error(`prawna: blob manifest entry ${manifest.entry} != requested ${entryId}`);
+  }
+  const { sources, order } = await prefetchGraph(entryId, async (id) => {
+    const meta = manifest.chunks[id];
+    if (!meta) throw new Error(`prawna: chunk ${id} not in blob manifest`);
+    const source = chunks[id];
+    if (source === undefined) throw new Error(`prawna: chunk ${id} missing from blob payload`);
+    if (meta.integrity) {
+      const actual = await sha384Base64(new TextEncoder().encode(source));
+      if (`sha384-${actual}` !== meta.integrity) {
+        throw new Error(`prawna: chunk ${id} failed sha384 verification`);
+      }
+    }
+    return source;
+  });
+  const namespaces = evaluateGraph(order, sources);
+  return namespaces.get(entryId);
+}
+
 /**
  * Shared prefetch walker: depth-first fetch in postorder, returns
  * { sources, order } ready for synchronous instantiation.

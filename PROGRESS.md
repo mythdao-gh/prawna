@@ -147,6 +147,29 @@ Recommendation: option 1 (gateway = anchor + bootstrap, payload on IPFS),
 keeping the code-chunk path for the bootstrap and small chunks. Awaiting
 your call.
 
+## O-7: blob commitment verification, in-EVM (2026-12-25)
+
+The deferred "verify the commitments" step is done **directly in the EVM**
+(no zkVM, per the user's steer): `contracts/src/BlobKzg.sol` verifies an
+EIP-4844 blob KZG proof with the SHA-256 precompile (Fiat–Shamir challenge),
+`mulmod` (barycentric evaluation over 4096 roots of unity), and the 0x0a
+point-evaluation precompile (the opening). The gateway exposes
+`verifyBlob(blob, commitment, proof)` which also requires the versioned hash
+to be in the committed `blobHashes`.
+
+- Foundry: `BlobKzg.t.sol` (8 tests, real kzg-wasm vector + tamper matrix) +
+  `PrawnaGatewayBlobKzgTest` (6 tests) — `BlobKzg.verifyBlobKzgProof` ~2.93M
+  gas, `gateway.verifyBlob` ~3.47M gas per blob.
+- Loader: `loadFromBlobsVerified` (eth_call to `verifyBlob`, hand-rolled ABI).
+- Publisher: `publishBlobPayload` returns `blobCommitments`/`blobProofs`;
+  `blobSidecarsFromPublish`; blob sources gained `getBlobSidecar`.
+- e2e: `pnpm test:blob` now also runs the verified load, rejects a tampered
+  proof in the EVM, and reports the verifyBlob gas.
+- Investigation log (measured before dropping zkVM): Ziren software pairing
+  ~258M instructions (~35 s execute); Ziren BLS12-381 syscalls cover field
+  ops but not pairings; leanVM/zkDSL has no BLS12-381 field; a Steel guest
+  can call 0x0a (steel-restole confirmed) if a ZK wrapper is ever wanted.
+
 ## O-7: EIP-4844 blob payloads (2026-12-19)
 
 `npm run test:blob` (packages/e2e/blob-test.mjs) proves blob-based delivery
@@ -330,6 +353,15 @@ list in the order shown.
 
 ## Gotchas found
 
+- 2026-12-25 (O-7 in-EVM KZG): c-kzg's `ROOT_OF_UNITY` literal is in
+  Montgomery form — convert it back (multiply by 2^-256 mod r) or use the
+  plain-order-8192 root `0x485d5127...8967`; `OMEGA = root^2` is the 4096th
+  root matching the blob's evaluation domain. The blob element i is the
+  evaluation at `OMEGA^bitrev12(i)` (c-kzg's bit-reversed `brp_roots_of_unity`),
+  not at `OMEGA^i`. EIP-4844 point-evaluation precompile input is 192 bytes
+  (vh 32 | z 32 | y 32 | commitment 48 | proof 48) and burns all forwarded gas
+  on an invalid proof — cap the gas. The challenge header is
+  `"FSBLOBVERIFY_V1_" || be64(0) || be64(4096)` (32 bytes).
 - 2026-12-19 (O-7): EIP-4844 test gotchas: ethers v6 caches
   `getTransactionCount` for 250ms, so sending successive txs (deploy then a
   blob tx) from a Wallet collides nonces — read the nonce once and increment

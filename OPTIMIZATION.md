@@ -207,24 +207,54 @@ $1661.425 ETH snapshot — 126,976 usable bytes, i.e. ~$1.4e-8/byte, about
 ~$350 for code storage. Blobs are ephemeral (~18 days retention), so the
 anchor is what persists; the blob bytes must be re-posted to stay available.
 
-**What is NOT yet done (explicitly deferred)**:
-- **Commitment verification via ZK proof**: the loader trusts the blob↔
-  versioned-hash binding as provided by the blob source (the beacon source
-  recomputes the versioned hash from the returned `kzg_commitment` but does
-  not verify the KZG proof that the blob is the evaluation of that
-  commitment). Verifying the KZG proofs on-chain (or in a ZK proof) is the
-  separate piece: the chain could verify that the blob content matches the
-  versioned hash with a KZG proof check (the EIP-4844 precompile surface is
-  not yet on Base/mainnet EVM; a ZK proof via risc0/Steel or leanVM is the
-  planned path).
-- **Self-reposting**: on each visit the reader (or a keeper) re-posts the blob
-  with a fresh blob tx and `extendBlobAnchor`/`setBlobAnchor` to keep it
-  alive past the ~18-day expiry. Requires the proof infrastructure above to
-  be trustless.
-- **Reading blobs on Base**: Base blocks carry blob gas (`blobGasUsed` is
-  non-zero; type-3 user txs are not currently seen on Base), so the blob
-  path targets Ethereum mainnet blobs; the gateway address can still live on
-  Base because `blobhash(i)` is read where the anchor tx runs.
+**Blob commitment verification — LANDED 2026-12-25, in-EVM (no zkVM).**
+The deferred "verify the commitments" step is done directly in the EVM with
+the EIP-4844 precompile surface + `mulmod`; no zkVM is needed and none is
+used. `contracts/src/BlobKzg.sol` implements c-kzg's
+`verify_blob_kzg_proof` in Solidity:
+
+1. **Fiat–Shamir challenge** `z = uint256(sha256("FSBLOBVERIFY_V1_" ||
+   be64(0) || be64(4096) || blob || commitment)) mod r` via the SHA-256
+   precompile (0x02) — c-kzg's `compute_challenge`.
+2. **Barycentric evaluation** `y = p(z)` over the 4096 roots of unity
+   (`root_i = OMEGA^bitrev12(i)`), pure `mulmod` + one modular inversion via
+   the modexp precompile (0x05) — c-kzg's
+   `evaluate_polynomial_in_evaluation_form`.
+3. **KZG opening** via the EIP-4844 point-evaluation precompile (0x0a) with
+   `(versioned_hash, z, y, commitment, proof)`, which also enforces
+   `versioned_hash == 0x01 || sha256(commitment)[1:]`.
+
+Measured: `BlobKzg.verifyBlobKzgProof` = **~2.93M gas**; the gateway wrapper
+`verifyBlob(blob, commitment, proof)` (also checks the versioned hash is in the
+on-chain `blobHashes`) = **~3.47M gas** per blob — comfortably inside a mainnet
+transaction and far cheaper than any zkVM proof. Precompile gas is capped
+(200k) so an invalid proof cannot burn the whole transaction.
+
+Gateway: `verifyBlob(bytes blob, bytes commitment, bytes proof) view returns
+(bytes32 vh)` — reverts unless the proof is valid AND `vh` is one of the
+committed blob versioned hashes; `isAnchoredBlob(bytes32)` exposes membership.
+Loader: `loadFromBlobsVerified(entry, gateway, eth, blobSource)` verifies each
+blob's KZG proof with one `eth_call` to `verifyBlob` (hand-rolled ABI, O-3) and
+checks the returned versioned hash; the publisher emits `blobCommitments` /
+`blobProofs` and `blobSidecarsFromPublish`, and the Anvil/beacon blob sources
+expose `getBlobSidecar`.
+
+**Also considered and rejected (2026-12-25)**: a zkVM proof (leanVM
+hash-based / Ziren). Measured before dropping it: a single software BLS12-381
+pairing in a Ziren guest is ~258M instructions (~35 s execute, prove minutes),
+and Ziren's BLS12-381 field syscalls do not cover pairings (they provided the
+measured fallback numbers); leanVM/zkDSL has no BLS12-381 field arithmetic
+(GF(2^192) only) and leanVMSolidity wraps ≤ 2^18-slot inner programs.
+Verifying in the EVM with the precompiles is ~3M gas and needs no prover at
+all. A Steel (in-guest EVM) commitment over the same 0x0a check remains the
+route if a ZK-wrapped version is ever wanted (steel-restole verified 0x0a
+works inside a Steel guest).
+
+**Still deferred**: self-reposting (re-posting expired blobs on visit and
+calling `setBlobAnchor`/`extendBlobAnchor` again — now trivially verifiable
+per blob by the in-EVM check, so the trustless reposter only needs to submit
+a new blob tx and its proof; the on-chain anchor is recomputed from the
+verified manifest sha256).
 
 ## Ordering (riskiest first, consistent with the main plan)
 
@@ -266,6 +296,13 @@ ratio leads are the lever before cutting features.
   52,259 gas ($0.087); full anchored chunk set loads. O-6 measured: ~4.4%
   off a 4-piece chunk; 9-piece chunks must publish one piece per tx
   (block gas limit), proven e2e.
+- 2026-12-25: O-7 blob commitment verification landed IN-EVM (no zkVM):
+  `BlobKzg` verifies an EIP-4844 blob KZG proof using the sha256 precompile
+  (challenge), `mulmod` barycentric evaluation, and the 0x0a point-evaluation
+  precompile; gateway `verifyBlob` also checks the `blobHashes` anchor.
+  ~3.47M gas per blob. `loadFromBlobsVerified` + publisher `blobCommitments` /
+  `blobProofs` wired; blob-test extended. zkVM (Ziren/leanVM) approach
+  measured and rejected (pairing cost).
 - 2026-12-19: O-7 stage 1 landed — EIP-4844 blob payloads with on-chain
   `blobAnchor` + blobhash(i) versioned hashes (setBlobAnchor /
   extendBlobAnchor / blobHashes / blobBlocks), publisher encode/decode +

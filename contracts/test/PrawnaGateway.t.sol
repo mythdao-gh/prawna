@@ -8,6 +8,7 @@ import {PrawnaProxy} from "../src/PrawnaProxy.sol";
 interface Vm {
     function prank(address) external;
     function expectRevert() external;
+    function expectRevert(bytes calldata) external;
     function addr(uint256) external returns (address);
     function roll(uint256) external;
 }
@@ -404,5 +405,90 @@ contract PrawnaGatewayBlobTest {
         gateway.setBlobAnchor(bytes32(uint256(0x2222)));
         assert(gateway.anchor() == bytes32(uint256(0x1111)));
         assert(gateway.blobAnchor() == bytes32(uint256(0x2222)));
+    }
+}
+
+/// O-7 ZK-free blob verification: the gateway verifies an EIP-4844 blob KZG
+/// proof in-EVM and checks the versioned hash against the on-chain blob anchor.
+contract PrawnaGatewayBlobKzgTest {
+    Vm constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+    VmBlobs constant vmb = VmBlobs(address(uint160(uint256(keccak256("hevm cheat code")))));
+
+    // kzg-wasm vector: blob element i = i+1 for i in 0..4095
+    bytes constant COMMITMENT =
+        hex"A3C9330A06642467615C00EF352B887068536B670FD7BDAE362414D378CF1B3A88FE3EB4264A88612814AECF8FD6ACFC";
+    bytes constant PROOF =
+        hex"989736AB512D1B159D388E5187B68554DEDE1E48257E1DE7B6959F58C61CA004390493B0E399C852241928993A2CDD1C";
+    bytes32 constant VHASH = 0x01d50a91f3d499e2edd1fed6a705e0b3e0266a8f2d44762ef9914e69a01ec241;
+
+    PrawnaGateway gateway;
+
+    function setUp() public {
+        gateway = new PrawnaGateway();
+    }
+
+    function _blob() internal pure returns (bytes memory blob) {
+        blob = new bytes(131072);
+        for (uint256 i = 0; i < 4096; i++) {
+            uint256 v = i + 1;
+            assembly { mstore(add(add(blob, 32), mul(i, 32)), v) }
+        }
+    }
+
+    function _anchorVhash() internal {
+        bytes32[] memory hs = new bytes32[](1);
+        hs[0] = VHASH;
+        vmb.blobhashes(hs);
+        gateway.setBlobAnchor(keccak256("manifest"));
+    }
+
+    function test_verifyBlob_acceptsAnchoredValidProof() public {
+        _anchorVhash();
+        bytes memory blob = _blob();
+        bytes32 vh = gateway.verifyBlob(blob, COMMITMENT, PROOF);
+        assert(vh == VHASH);
+    }
+
+    function test_verifyBlob_rejectsUnanchoredBlob() public {
+        // no blob anchor set: the valid proof must still be refused
+        bytes memory blob = _blob();
+        vm.expectRevert(bytes("PrawnaGateway: blob not in anchor"));
+        gateway.verifyBlob(blob, COMMITMENT, PROOF);
+        assert(!gateway.isAnchoredBlob(VHASH));
+    }
+
+    function test_verifyBlob_rejectsTamperedProof() public {
+        _anchorVhash();
+        bytes memory blob = _blob();
+        bytes memory proof = PROOF;
+        proof[47] = bytes1(uint8(proof[47]) ^ 1);
+        vm.expectRevert();
+        gateway.verifyBlob(blob, COMMITMENT, proof);
+    }
+
+    function test_verifyBlob_rejectsTamperedBlob() public {
+        _anchorVhash();
+        bytes memory blob = _blob();
+        blob[63] = bytes1(uint8(blob[63]) ^ 1);
+        vm.expectRevert();
+        gateway.verifyBlob(blob, COMMITMENT, PROOF);
+    }
+
+    function test_isAnchoredBlob_reflectsSet() public {
+        assert(!gateway.isAnchoredBlob(VHASH));
+        _anchorVhash();
+        assert(gateway.isAnchoredBlob(VHASH));
+        assert(!gateway.isAnchoredBlob(bytes32(uint256(1))));
+    }
+
+    function test_gas_verifyBlob() public {
+        _anchorVhash();
+        bytes memory blob = _blob();
+        uint256 g0 = gasleft();
+        gateway.verifyBlob(blob, COMMITMENT, PROOF);
+        uint256 used = g0 - gasleft();
+        assert(used < 5_000_000);
+        // expose the measurement
+        assert(used > 0);
     }
 }

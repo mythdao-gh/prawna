@@ -453,12 +453,19 @@ export async function publishBlobPayload(chunks, entry, gatewayAddress, signer, 
     txs.push(tx.hash);
   }
 
+  // Per-blob commitment + proof: the inputs to the in-EVM BlobKzg verifier
+  // (gateway.verifyBlob) and to EIP-4844's 0x0a point-evaluation precompile.
+  const commitments = blobs.map((b) => kzg.blobToKZGCommitment(ethers.hexlify(b)));
+  const proofs = blobs.map((b, i) => kzg.computeBlobKZGProof(ethers.hexlify(b), commitments[i]));
   return {
     root: anchored.root,
     manifest: anchored.manifest,
     payloadBytes: payload.length,
     blobCount: blobs.length,
     blobVersionedHashes: await Promise.all(blobs.map((b) => versionedHash(kzg, b))),
+    // blob i's KZG commitment (48-byte compressed G1) and proof (48-byte compressed G1)
+    blobCommitments: commitments,
+    blobProofs: proofs,
     txs,
     gas: totalGas.toString(),
   };
@@ -475,15 +482,38 @@ export async function publishBlobPayload(chunks, entry, gatewayAddress, signer, 
  *
  * @param {ethers.Provider} provider
  */
-export function anvilBlobSource(provider) {
+export function anvilBlobSource(provider, sidecars = {}) {
+  // `sidecars` maps versionedHash -> { commitment, proof } (the 48-byte KZG
+  // points from publishBlobPayload); anvil only serves blob bytes by hash.
+  const lookup = (vh) => {
+    const hit = sidecars[vh] ?? sidecars[vh.toLowerCase()];
+    if (!hit) throw new Error(`prawna: no sidecar (commitment/proof) for blob ${vh}`);
+    return hit;
+  };
   return {
     async getBlob(versionedHash) {
       const hex = await provider.send("anvil_getBlobByHash", [versionedHash]);
       if (!hex || hex === "0x") throw new Error(`prawna: blob ${versionedHash} not available`);
-      // anvil returns 0x + version byte? earlier probe: 262146 chars = 131072 bytes
       return ethers.getBytes(hex);
     },
+    async getBlobSidecar(versionedHash) {
+      const blob = await this.getBlob(versionedHash);
+      const { commitment, proof } = lookup(versionedHash);
+      return { blob, commitment, proof };
+    },
   };
+}
+
+/** Build the versionedHash -> {commitment, proof} map from a publishBlobPayload result. */
+export function blobSidecarsFromPublish(published) {
+  const map = {};
+  published.blobVersionedHashes.forEach((vh, i) => {
+    map[vh.toLowerCase()] = {
+      commitment: published.blobCommitments[i],
+      proof: published.blobProofs[i],
+    };
+  });
+  return map;
 }
 
 /**
@@ -517,7 +547,7 @@ export function beaconBlobSource({
       vh[0] = 0x01;
       vh.set(digest.subarray(1), 1);
       const vhHex = ethers.hexlify(vh);
-      map.set(vhHex, { blob: sc.blob, commitment: sc.kzg_commitment });
+      map.set(vhHex, { blob: sc.blob, commitment: sc.kzg_commitment, proof: sc.kzg_proof });
     }
     cache.set(slot, map);
     return map;
@@ -538,6 +568,22 @@ export function beaconBlobSource({
         if (hit) {
           const hex = hit.blob.startsWith("0x") ? hit.blob : `0x${hit.blob}`;
           return ethers.getBytes(hex);
+        }
+      }
+      throw new Error(`prawna: blob ${versionedHash} not found in blocks ${blocks.join(",")}`);
+    },
+    /** @returns {{blob: Uint8Array, commitment: string, proof: string}} */
+    async getBlobSidecar(versionedHash, ctx = {}) {
+      const blocks = ctx.blocks ?? [];
+      for (const blockNumber of blocks) {
+        const block = await rpc.getBlock(blockNumber);
+        if (!block) continue;
+        const slot = Math.floor((Number(block.timestamp) - genesisTime) / secondsPerSlot);
+        const map = await sidecarsForSlot(slot);
+        const hit = map.get(versionedHash.toLowerCase());
+        if (hit) {
+          const hex = hit.blob.startsWith("0x") ? hit.blob : `0x${hit.blob}`;
+          return { blob: ethers.getBytes(hex), commitment: hit.commitment, proof: hit.proof };
         }
       }
       throw new Error(`prawna: blob ${versionedHash} not found in blocks ${blocks.join(",")}`);

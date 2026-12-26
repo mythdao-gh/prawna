@@ -15,10 +15,11 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { assemble } from "../loader/src/index.js";
-import { loadFromBlobs } from "../loader/src/runtime.js";
+import { loadFromBlobs, loadFromBlobsVerified } from "../loader/src/runtime.js";
 import {
   publishBlobPayload,
   anvilBlobSource,
+  blobSidecarsFromPublish,
   BLOB_USABLE_BYTES,
 } from "../publisher/src/index.js";
 
@@ -119,6 +120,45 @@ async function main() {
   if (ns.answer !== 42 || ns.shout("blob") !== "BLOB") {
     throw new Error("O-7: blob-loaded app produced the wrong result");
   }
+
+  // ---- in-EVM KZG verification (no zkVM): loadFromBlobsVerified calls
+  // gateway.verifyBlob via eth_call, which runs the EIP-4844 blob-KZG check
+  // with sha256 + mulmod + the 0x0a point-evaluation precompile.
+  const sidecars = blobSidecarsFromPublish(published);
+  const verifiedSource = anvilBlobSource(provider, sidecars);
+  const verifiedNs = await loadFromBlobsVerified(entry, gatewayAddress, eth1193, verifiedSource);
+  console.log(`loadFromBlobsVerified: answer=${verifiedNs.answer}, shout=${verifiedNs.shout("blob")}`);
+  if (verifiedNs.answer !== 42 || verifiedNs.shout("blob") !== "BLOB") {
+    throw new Error("O-7: verified blob-loaded app produced the wrong result");
+  }
+
+  // tamper: a sidecar with a bogus proof must fail the in-EVM KZG check
+  const badSidecars = JSON.parse(JSON.stringify(sidecars));
+  for (const k of Object.keys(badSidecars)) {
+    const pr = badSidecars[k].proof;
+    badSidecars[k].proof = pr.slice(0, -2) + ((parseInt(pr.slice(-2), 16) ^ 1).toString(16).padStart(2, "0"));
+  }
+  let kzgRejected = false;
+  try {
+    await loadFromBlobsVerified(entry, gatewayAddress, eth1193, anvilBlobSource(provider, badSidecars));
+  } catch (err) {
+    kzgRejected = /failed in-EVM KZG verification|reverted|execution reverted/i.test(String(err.message ?? err));
+    console.log(`tampered blob proof rejected by EVM: ${kzgRejected} (${String(err.message ?? err).slice(0, 70)})`);
+  }
+  if (!kzgRejected) throw new Error("O-7: tampered blob proof was not rejected by the EVM");
+
+  // measure the in-EVM verifyBlob gas for one blob (eth_estimateGas)
+  const gwIface = new ethers.Interface([
+    "function verifyBlob(bytes blob, bytes commitment, bytes proof) view returns (bytes32)",
+  ]);
+  const blob0 = await anvilBlobSource(provider).getBlob(onChainHashes[0]);
+  const sc0 = sidecars[onChainHashes[0]];
+  const verifyGas = await provider.estimateGas({
+    from: await signer.getAddress(),
+    to: gatewayAddress,
+    data: gwIface.encodeFunctionData("verifyBlob", [blob0, sc0.commitment, sc0.proof]),
+  });
+  console.log(`in-EVM verifyBlob gas (1 blob): ${verifyGas.toString()}`);
 
   // tamper #1: flip a byte in the chunk area (after the manifest) — the
   // manifest root still matches the chain anchor, so the per-chunk sha384
