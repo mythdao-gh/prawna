@@ -144,3 +144,36 @@ test("checkBlobGate: a registry-backed app whose commitment is unavailable is no
   assert.equal(res.live, false);
   assert.match(res.reason, /no live anchor/);
 });
+
+// Cross-repo ABI contract: corelay's Rust adapter pins the same four selectors
+// as literals and asserts each against keccak(signature). If either side renames
+// a function, both tables must move together — this test is the JS half.
+test("SELECTOR table is the frozen cross-repo ABI", () => {
+  // derived independently: keccak256("name(sig)")[0:4]
+  const EXPECTED = {
+    liveness: "0x489de77c",
+    requireLive: "0x4ce5a06b",
+    enforced: "0x3f553ed4",
+    maxAgeOf: "0xff967d16",
+  };
+  for (const [name, sel] of Object.entries(EXPECTED)) {
+    assert.equal(SELECTOR[name], sel, `selector for ${name} is frozen`);
+    assert.match(sel, /^0x[0-9a-f]{8}$/);
+  }
+});
+
+test("readGatePolicy: reads enforced + maxAgeOf, defaulting maxAge when zero", async () => {
+  const eth = {
+    async request({ method, params }) {
+      assert.equal(method, "eth_call");
+      const sel = params[0].data.slice(0, 10);
+      if (sel === SELECTOR.enforced) return "0x" + word(1);
+      if (sel === SELECTOR.maxAgeOf) return "0x" + word(0); // 0 = contract default
+      throw new Error(`unexpected selector ${sel}`);
+    },
+  };
+  const { readGatePolicy } = await import("../src/blobgate.js");
+  const p = await readGatePolicy(eth, "0xgate", "0xapp");
+  assert.equal(p.enforced, true);
+  assert.equal(p.maxAge, DEFAULT_MAX_AGE_BLOCKS);
+});

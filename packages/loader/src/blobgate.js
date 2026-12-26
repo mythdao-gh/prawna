@@ -22,6 +22,8 @@
 export const SELECTOR = {
   liveness: "0x489de77c", // liveness(address)
   requireLive: "0x4ce5a06b", // requireLive(address)
+  enforced: "0x3f553ed4", // enforced(address)  (auto-getter of the mapping)
+  maxAgeOf: "0xff967d16", // maxAgeOf(address)  (auto-getter of the mapping)
   requireLivePayload: "0x72edcd1e", // requireLivePayload(address,bytes)
   isEnforced: "0xd73c8cf9", // isEnforced(address)
   setEnforcement: "0x602d99c7", // setEnforcement(address,bool,uint256)
@@ -156,6 +158,23 @@ export function gateTransactions({ eth, gate, app, submit, opts = {}, onBlocked 
       throw err;
     }
     return submit(...args);
+  };
+}
+
+/**
+ * A group/channel's gate *policy* (the two getters, not the verdict):
+ * `enforced(app)` and `maxAgeOf(app)` (0 = the contract's DEFAULT_MAX_AGE).
+ * Same two reads corelay's Rust adapter makes, so the tables must agree.
+ */
+export async function readGatePolicy(eth, gate, app) {
+  const call = async (sel) =>
+    eth.request({ method: "eth_call", params: [{ to: gate, data: sel + addrWord(app) }, "latest"] });
+  const enforcedWord = await call(SELECTOR.enforced);
+  const maxAgeWord = await call(SELECTOR.maxAgeOf);
+  const maxAge = Number(BigInt(maxAgeWord));
+  return {
+    enforced: BigInt(enforcedWord) !== 0n,
+    maxAge: maxAge === 0 ? DEFAULT_MAX_AGE_BLOCKS : maxAge,
   };
 }
 
