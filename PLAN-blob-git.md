@@ -298,6 +298,15 @@ not a rewrite.
   while dead *and no batch recorded*, permitted while live); 32 green.
   `blobgate.js` also pins the four frozen selectors (corelay's `07004de` side)
   and reads `enforced`/`maxAgeOf` via `readGatePolicy`.
+  **Deferred: the entity-keyed BlobGit adapter.** A `Gate` over a *repo* (rather
+  than a gateway) would read the same `liveness`/`enforced`/`maxAgeOf` surface
+  with an entity-keyed anchor getter, against the frozen
+  `blobAnchorOf(uint256)` / `blobHashesOf(uint256)` / `blobLocationsOf(uint256)`
+  / `refsBatch(uint256,bytes32[])`. Not built: no consumer yet, and a
+  speculative adapter would pin a second ABI table before anything calls it.
+  Both repos record the getters (corelay's `docs/GATE-PREFLIGHT-RULES.md`
+  § "BlobGit seam (not built yet)", `91a6359`); when a consumer appears, build
+  it on those names and run the three tells before merge.
 
 Nothing here blocks on §3: the gate landed, and the messaging adapter is small.
 
