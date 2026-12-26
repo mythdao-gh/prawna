@@ -609,7 +609,7 @@ hash. Most repos fit in one or a few blobs.
   rule (both upstream OP-steel digests as explicit negatives, `52232df`), the
   two projection gaps (RIP-7212 0x100 pre-Azul; OP tx semantics), and the
   anvil `--network ethereum` harness note. 20 Foundry tests in the verifier
-  suite (124 across prawna).
+  suite (126 across prawna).
 - **v4 (2026-12-25)** — steel-restole's guest landed (`dee88c0`) on risc0/Ziren/
   Airbender; §3.4 records the FINAL journal layout (flat `abi_encode_params`
   tail, plus `blobHashes`, two parallel arrays), the `BlobGitRead` seam, the
