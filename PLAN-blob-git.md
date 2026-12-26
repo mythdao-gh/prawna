@@ -461,6 +461,28 @@ they commit (risc0 hashes sha256(journal); Airbender commits keccak256 as 8
 words), so the digest is the adapter's business — hence `verifyJournal` takes
 the journal bytes, not a digest. A zero `imageId` fails closed.
 
+**The rule generalises to ANY journal with a tail, not just blob-git.** A
+consumer that decodes anything past the 96 bytes needs the same receipt check;
+a journal that is *exactly* 96 bytes (the plain `commit_journal` path) is safe
+from this class only because there is no tail to forge. steel-restole
+corrected the docstring that had taught the vulnerable pattern ("slice the 96
+bytes off, call `validateCommitment`, then `abi.decode` the remainder") and now
+documents the rule in `PORTING.md` §3, `VENDORED.md` and the README, plus a
+conformance negative test `fabricated_tail_with_real_commitment_decodes`
+(`903afff`) that keeps the hole from quietly reopening. prawna's own audit
+found no other journal consumer: `BlobGitVerifier` is the only place in the
+tree that decodes past the 96 bytes, and it now requires the receipt.
+
+**Reorder is not caught by length or byte-equality** — both sides probed this.
+An `abi.decode`-then-re-encode of a swapped `repoId`/`anchorRoot` round-trips
+byte-identically (`abi.encode(decode(swapped)) == swapped`, same keccak), so the
+length check and a byte-compare both pass (steel-restole retracted a
+byte-compare suggestion after probing it). Only the **receipt** catches a
+reorder — the guest never committed that ordering — plus steel-restole's
+conformance assert against `expected_tail()` in field order. The four mutation
+cases (append / insert / remove / reorder) are now all defended: append and
+remove by the length check, reorder and any non-canonical tail by the receipt.
+
 **A tail extension is NOT fail-closed by `abi.decode`** (found by probing it):
 `abi.decode` ignores trailing data, so a journal whose tail gained a sixth
 field (e.g. `blobLocations`) decodes as if the field were absent — verified:
