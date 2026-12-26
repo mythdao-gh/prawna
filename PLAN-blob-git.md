@@ -186,6 +186,17 @@ not a rewrite.
     the app's code only when enforced. Both sides had the false-refusal
     (`7295f64` + `28acac0`) and fixed it by gating the app check on `enforced`
     (corelay `c022bc6`).
+    **The converse (corelay `913f6ee` + `14e149a`): early-return mirroring cuts
+    both ways.** A preflight must not validate arguments the contract's early
+    return never reaches (the parked-gate false refusal) **and** must not
+    *default* on a failed read that decides which branch to take. corelay had
+    `if self.enforced().await.unwrap_or(false)` (a failed `enforced` read
+    silently took the "not enforced" branch and skipped the app check) and
+    `max_age().await.unwrap_or(DEFAULT_MAX_AGE_BLOCKS)` (the default feeds the
+    bounded-TTL computation, so it could over-state the remaining liveness
+    window and hand out a grant that outlives the anchor). Both now propagate.
+    Same underlying mistake as the false refusal: treating "couldn't read the
+    branch condition" as a branch outcome.
   - **ordering + authority**: `_requireBlobGate` is a view called before any
     state write, so a refusal leaves `batchCount` and the commit slot untouched
     (pinned by a new messaging test); `setBlobGate` is member-callable and
@@ -302,6 +313,37 @@ The Steel path (steel-restole, verified 2026-12-25 by its owner against exactly
 this contract shape — `crates/steel-core/tests/blobgit_read.rs`, commit
 `edcd98a`) proves *state*; `revm` then runs the view call inside the guest
 against that proven state.
+
+**LANDED (2026-12-25): the guest is on all three backends** — steel-restole
+`dee88c0`. Journal layout is FINAL and differs from the sketch in two ways:
+the tail is a **flat** `abi_encode_params(uint256 repoId, bytes32 anchorRoot,
+bytes32[] refNames, bytes32[] commits, bytes32[] blobHashes)` (wrapping it in a
+tuple adds a leading offset word, so `commitment.abi_encode()` would not be the
+first 96 bytes), and `blobHashes` is committed in the tail so "this anchor's
+blob set" is part of the proven answer (from `blobHashesOf(repoId)`; the guest
+reads only `refsBatch` + `blobAnchorOf` + `blobHashesOf`, one batch call for N
+refs). `blobCount = blobHashes.length`. The reusable pieces are
+`steel_guest_test::BlobGitRead{read,journal,encode_tail}` and
+`BlobGitReadRequest{chain_id, contract, repo_id, ref_names}`; the vector is
+`steel_conformance::blobgit` (seeded from `contracts/out/BlobGit.sol`, storage
+slots `_repos`=0, `refs`=1, `_blobHashes`=4). Timing: risc0 ~1.0s, Airbender
+~1.3s, Ziren release ~32s. **Airbender commits `keccak256(commitment‖tail)`
+(32-byte output limit), not the bytes** — risc0/Ziren commit the raw journal.
+
+**Contract side, landed here**: `contracts/src/BlobGitVerifier.sol` —
+`BlobGitJournal.split/decode/commitOf` (the 96-byte commitment slice + flat tail
+decode, with the length and parallel-array checks) and `BlobGitVerifier`
+(`verifiedState`, `requireRepoRef(journal, repoId, refName, commit)`,
+`requirePackMatches(anchorRoot, packHash)`). The Steel commitment check is
+injected as `ISteelValidator` so prawna carries no import on steel-restole. 14
+Foundry tests, built from the exact journal layout the guest emits.
+
+**Target chain is a REAL blocker**: `EthChainSpec::from_chain_id` knows only
+`1`, `11155111`, `560048`, `5733100018`, `5733100019` — **Base (8453) is not
+in that list**, and prawna's plan (R-8) targets Base. A guest on Base panics on
+an unknown chain id until steel-restole adds a `Base` `ChainSpec` (fork
+timestamps from Base's own hardfork schedule). Until then the bridge is
+testable on mainnet/Sepolia/Hoodi only.
 
 **The four-step guest flow** (the oracle pattern; do NOT hand-build
 `EthEvmInput` — a partial input panics with `MPT: Unresolved node access` when
@@ -435,6 +477,18 @@ hash. Most repos fit in one or a few blobs.
 
 ## 4. Change log
 
+- **v4 (2026-12-25)** — steel-restole's guest landed (`dee88c0`) on risc0/Ziren/
+  Airbender; §3.4 records the FINAL journal layout (flat `abi_encode_params`
+  tail, plus `blobHashes`, two parallel arrays), the `BlobGitRead` seam, the
+  pinned test vector, the Airbender keccak-journal deviation, and `prawna`'s
+  `BlobGitVerifier.sol` (14 tests). Flags the target-chain blocker: Steel's
+  chain-spec list has no Base (8453) entry, and prawna targets Base — asked
+  steel-restole to add it; bridge is mainnet/Sepolia/Hoodi-testable meanwhile.
+  Also records corelay's **converse** early-return rule: a preflight must not
+  *default* on a failed read that decides which branch to take
+  (`unwrap_or(false)` on `enforced`, `unwrap_or(DEFAULT_MAX_AGE)` on `maxAgeOf`),
+  the same underlying mistake as the parked-gate false refusal — treating
+  "couldn't read the branch condition" as a branch outcome.
 - **v3 (2026-12-25)** — Steel's role corrected per the user: **Steel is not an
   accessibility aid** (Ethereum gives repo availability natively — refs are
   contract storage, blobs are content-addressed by versioned hash, and any

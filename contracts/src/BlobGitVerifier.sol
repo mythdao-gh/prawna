@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+/// @title BlobGitJournal — decode a Steel journal proving a BlobGit repo's state.
+/// @notice Contract half of the Steel proof bridge (PLAN-blob-git §3.4): a
+/// Steel guest proves a BlobGit repo's refs + anchor + blob hashes at a recent
+/// block, and a consumer checks that proof instead of trusting an RPC. This is
+/// NOT for public accessibility — plain `eth_call` reads a repo natively; it
+/// exists so another on-chain system can *depend on* a repo (e.g. blobvernance
+/// autoresearch syncing files).
+///
+/// ## Journal layout (finalized by steel-restole `dee88c0`)
+///
+///   offset 0..96    Steel.Commitment abi_encode(): (uint256 id, bytes32 digest, bytes32 configID)
+///   offset 96..     abi_encode_params(uint256 repoId, bytes32 anchorRoot,
+///                                     bytes32[] refNames, bytes32[] commits,
+///                                     bytes32[] blobHashes)
+///
+/// The tail is a FLAT `abi_encode_params`, not one tuple: wrapping everything in
+/// a tuple adds a leading offset word, so `commitment.abi_encode()` would not be
+/// the first 96 bytes and the validator would read garbage. `blobCount` is
+/// `blobHashes.length`.
+library BlobGitJournal {
+    /// 96-byte commitment + the 5-word head of the flat tail.
+    uint256 internal constant MIN_LENGTH = 96 + 5 * 32;
+
+    struct RepoState {
+        uint256 repoId;
+        bytes32 anchorRoot;
+        bytes32[] refNames;
+        bytes32[] commits;
+        bytes32[] blobHashes;
+    }
+
+    error JournalTooShort(uint256 length);
+    error RefArrayLengths(uint256 names, uint256 commits);
+
+    /// @notice Split a journal into its 96-byte commitment and its flat tail.
+    function split(bytes calldata journal)
+        internal
+        pure
+        returns (bytes memory commitment, bytes memory tail)
+    {
+        if (journal.length < MIN_LENGTH) revert JournalTooShort(journal.length);
+        commitment = journal[0:96];
+        tail = journal[96:];
+    }
+
+    /// @notice Decode the tail into the repo state it proves.
+    function decode(bytes memory tail) internal pure returns (RepoState memory s) {
+        (s.repoId, s.anchorRoot, s.refNames, s.commits, s.blobHashes) =
+            abi.decode(tail, (uint256, bytes32, bytes32[], bytes32[], bytes32[]));
+        if (s.refNames.length != s.commits.length) {
+            revert RefArrayLengths(s.refNames.length, s.commits.length);
+        }
+    }
+
+    /// @notice The commit a proof says `refName` is at (zero if not mentioned).
+    function commitOf(RepoState memory s, bytes32 refName) internal pure returns (bytes32) {
+        for (uint256 i = 0; i < s.refNames.length; i++) {
+            if (s.refNames[i] == refName) return s.commits[i];
+        }
+        return bytes32(0);
+    }
+}
+
+/// @notice Steel's commitment validation, injected by the deployer so prawna
+/// carries no import on steel-restole. A consumer deploys a one-line adapter
+/// around `Steel.validateCommitment` (which is an internal library function)
+/// and passes its address. As in Steel: reverts for a block outside the
+/// ~8191-block EIP-2935 window, a wrong configID, or an unsupported version.
+interface ISteelValidator {
+    function validateCommitment(uint256 id, bytes32 digest, bytes32 configID)
+        external
+        view
+        returns (bool);
+}
+
+/// @title BlobGitVerifier — check a BlobGit Steel journal and answer dependency
+/// questions about a repo. Stateless: every answer comes from the journal.
+contract BlobGitVerifier {
+    error InvalidCommitment(uint256 id, bytes32 digest);
+    error WrongRepo(uint256 expected, uint256 proven);
+    error RefNotProven(bytes32 refName, bytes32 expected, bytes32 proven);
+    error NoBlobs();
+    error PackHashMismatch(bytes32 anchorRoot, bytes32 packHash);
+
+    /// @notice The Steel validation for the chain being read (see ISteelValidator).
+    ISteelValidator public immutable steel;
+
+    constructor(ISteelValidator steel_) {
+        steel = steel_;
+    }
+
+    /// @notice Validate the journal's Steel commitment, then decode the repo
+    /// state it proves. `validateCommitment` reverts for an out-of-window
+    /// block, so an archival read is rejected by construction; a guest reading
+    /// `Latest` is always in-window.
+    function verifiedState(bytes calldata journal)
+        public
+        view
+        returns (BlobGitJournal.RepoState memory s)
+    {
+        (bytes memory commitment, bytes memory tail) = BlobGitJournal.split(journal);
+        (uint256 id, bytes32 digest, bytes32 configID) =
+            abi.decode(commitment, (uint256, bytes32, bytes32));
+        if (!steel.validateCommitment(id, digest, configID)) {
+            revert InvalidCommitment(id, digest);
+        }
+        s = BlobGitJournal.decode(tail);
+    }
+
+    /// @notice The core dependency question: does this journal prove that
+    /// `refName` of repo `repoId` is at `commit`, with a non-empty blob set?
+    /// @return anchorRoot the proven anchor root, for the caller's pack-hash
+    ///         check (`requirePackMatches`).
+    function requireRepoRef(bytes calldata journal, uint256 repoId, bytes32 refName, bytes32 commit)
+        external
+        view
+        returns (bytes32 anchorRoot)
+    {
+        BlobGitJournal.RepoState memory s = verifiedState(journal);
+        if (s.repoId != repoId) revert WrongRepo(repoId, s.repoId);
+        if (s.blobHashes.length == 0) revert NoBlobs();
+        anchorRoot = s.anchorRoot;
+        bytes32 proven = BlobGitJournal.commitOf(s, refName);
+        if (proven == bytes32(0) || proven != commit) {
+            revert RefNotProven(refName, commit, proven);
+        }
+    }
+
+    /// @notice The second half of the bridge: the pack bytes the consumer
+    /// synced must hash to the proven anchor root (sha256 — the prawna anchor
+    /// convention). The bytes themselves are fetched by versioned hash from
+    /// `blobHashes` and can additionally be checked with `BlobKzg`.
+    function requirePackMatches(bytes32 anchorRoot, bytes32 packHash) external pure {
+        if (anchorRoot == bytes32(0)) revert NoBlobs();
+        if (anchorRoot != packHash) revert PackHashMismatch(anchorRoot, packHash);
+    }
+}

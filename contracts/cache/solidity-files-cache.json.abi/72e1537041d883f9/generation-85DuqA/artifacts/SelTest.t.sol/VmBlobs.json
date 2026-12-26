@@ -1,1 +1,0 @@
-{"abi":[{"type":"function","name":"blobhashes","inputs":[{"name":"","type":"bytes32[]","internalType":"bytes32[]"}],"outputs":[],"stateMutability":"nonpayable"}],"id":0}
