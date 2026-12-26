@@ -143,6 +143,20 @@ not a rewrite.
     (both loader and repost copies) and `readBlobAnchor` had the same
     swallow-any-error fallback and were fixed with `isMissingSelectorRevert`;
     each site has a test that a dead RPC propagates instead of falling back.
+  - **two wire shapes, not one** (the follow-up it chased): a contract without
+    the function *reverts* with empty data, but an address with **no code**
+    answers `eth_call` **successfully** with zero-length data (`"0x"`) — never
+    reaching the missing-selector catch. prawna's decoders used
+    `parseInt("", 16)` → `NaN` → loop skipped → `[]`, and `anchor =
+    "0x" + "0x".slice(2,66)` was `"0x"` which `/^0x0+$/` does not match, so a
+    codeless `app` came back as a plausible `{live:false, anchor:"0x",
+    reason:"no blob anchor set"}` instead of an error. Fixed with
+    `requireReturnData(result, bytesNeeded, what)` in every decoder
+    (`decodeUintArray`/`decodeBytes32Array`/`decodeTuple3`, `decodeBytes32`),
+    which rejects a short return so a codeless address is a hard error; the
+    repost package needed nothing (ethers' `decodeFunctionResult` already
+    throws on `"0x"`, verified). Tests cover codeless app, codeless gate, and
+    short/malformed returns.
   - **ordering + authority**: `_requireBlobGate` is a view called before any
     state write, so a refusal leaves `batchCount` and the commit slot untouched
     (pinned by a new messaging test); `setBlobGate` is member-callable and

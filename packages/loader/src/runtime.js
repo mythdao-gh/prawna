@@ -120,15 +120,39 @@ function isMissingSelectorRevert(err) {
   return /data:\s*"0x"/i.test(text);
 }
 
+/**
+ * Guard a `eth_call` return: a SUCCESS with zero-length data ("0x") is what an
+ * address with NO CODE (or a wrong address) returns — not an answer. A missing
+ * FUNCTION reverts with empty data instead, which is a different wire shape
+ * (see isMissingSelectorRevert). Throw on a short return so a codeless address
+ * is a hard error rather than a plausible-looking default.
+ */
+function requireReturnData(result, bytesNeeded, what) {
+  if (typeof result !== "string" || !/^0x[0-9a-fA-F]*$/.test(result)) {
+    throw new Error(`prawna: bad eth_call result for ${what}`);
+  }
+  if ((result.length - 2) / 2 < bytesNeeded) {
+    throw new Error(
+      `prawna: ${what} returned ${(result.length - 2) / 2} bytes, need ${bytesNeeded} ` +
+        `(is the gateway deployed at that address?)`
+    );
+  }
+  return result;
+}
+
 /** Decode a single `bytes32` return value. */
 function decodeBytes32(result) {
+  requireReturnData(result, 32, "bytes32");
   return result.slice(2, 66).toLowerCase();
 }
 
 /** Decode a `bytes32[]` return value. */
 function decodeBytes32Array(result) {
+  requireReturnData(result, 64, "bytes32[]");
   const raw = result.slice(2);
   const count = parseInt(raw.slice(64, 128), 16);
+  if (!Number.isFinite(count)) throw new Error("prawna: bytes32[] count is not a number");
+  requireReturnData(result, 64 + count * 32, "bytes32[]");
   const out = [];
   for (let i = 0; i < count; i++) {
     const off = 128 + i * 64;
@@ -139,8 +163,11 @@ function decodeBytes32Array(result) {
 
 /** Decode a `uint256[]` return value as numbers. */
 function decodeUintArray(result) {
+  requireReturnData(result, 64, "uint256[]");
   const raw = result.slice(2);
   const count = parseInt(raw.slice(64, 128), 16);
+  if (!Number.isFinite(count)) throw new Error("prawna: uint256[] count is not a number");
+  requireReturnData(result, 64 + count * 32, "uint256[]");
   const out = [];
   for (let i = 0; i < count; i++) {
     const off = 128 + i * 64;

@@ -269,3 +269,52 @@ test("isMissingSelectorRevert: only empty-data reverts qualify", async () => {
   assert.equal(isMissingSelectorRevert(new Error("execution reverted")), false);
   assert.equal(isMissingSelectorRevert(null), false);
 });
+
+// Second wire shape (corelay's finding): an address with NO CODE answers
+// eth_call SUCCESSFULLY with zero-length data ("0x") — it never reverts, so it
+// never reaches the missing-selector catch. It must be a hard error, not a
+// plausible-looking "no anchor" result.
+test("checkBlobGate: a codeless app address is a hard error, not 'no anchor'", async () => {
+  const eth = {
+    async request({ method, params }) {
+      if (method === "eth_blockNumber") return "0x3e8";
+      if (params[0].to.toLowerCase() === "0xapp") return "0x"; // codeless: success, empty
+      throw new Error("unreachable");
+    },
+  };
+  await assert.rejects(
+    () => checkBlobGate(eth, "0xgate", "0xapp"),
+    /returned 0 bytes|no code|deployed/
+  );
+});
+
+test("readAnchor: a codeless app address throws instead of returning an empty anchor", async () => {
+  const { readAnchor } = await import("../src/blobgate.js");
+  const eth = {
+    async request() {
+      return "0x";
+    },
+  };
+  await assert.rejects(() => readAnchor(eth, "0xapp"), /returned 0 bytes/);
+});
+
+test("checkBlobGate: a codeless GATE address also errors (decodeTuple3 guards it)", async () => {
+  const eth = {
+    async request({ method, params }) {
+      if (method === "eth_blockNumber") return "0x3e8";
+      if (params[0].to.toLowerCase() === "0xapp") return "0x"; // codeless app too
+      if (params[0].to.toLowerCase() === "0xgate") return "0x";
+      throw new Error("unreachable");
+    },
+  };
+  await assert.rejects(() => checkBlobGate(eth, "0xgate", "0xapp"));
+});
+
+test("requireReturnData: rejects short and malformed returns", async () => {
+  const { requireReturnData } = await import("../src/blobgate.js");
+  assert.throws(() => requireReturnData("0x", 32, "x"), /returned 0 bytes/);
+  assert.throws(() => requireReturnData("0x1234", 32, "x"), /returned 2 bytes/);
+  assert.throws(() => requireReturnData("not-hex", 32, "x"), /bad eth_call result/);
+  const ok = "0x" + "ab".repeat(32);
+  assert.equal(requireReturnData(ok, 32, "x"), ok);
+});

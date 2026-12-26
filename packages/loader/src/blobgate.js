@@ -112,6 +112,27 @@ export function isMissingSelectorRevert(err) {
   return /data:\s*"0x"/i.test(errorText(err));
 }
 
+/**
+ * A `eth_call` SUCCESS with zero-length return data (`"0x"`) is not an answer:
+ * it is what an address with NO CODE (or a wrong address, or a contract that
+ * fell through) returns. A missing FUNCTION *reverts* with empty data instead
+ * (see `isMissingSelectorRevert`) — the two are different wire shapes and must
+ * not be conflated. Throw on any return shorter than the requested size, so a
+ * codeless address is a hard error rather than a plausible-looking default.
+ */
+export function requireReturnData(result, bytesNeeded, what) {
+  if (typeof result !== "string" || !/^0x[0-9a-fA-F]*$/.test(result)) {
+    throw new Error(`blobgate: bad eth_call result for ${what}`);
+  }
+  if ((result.length - 2) / 2 < bytesNeeded) {
+    throw new Error(
+      `blobgate: ${what} returned ${(result.length - 2) / 2} bytes, need ${bytesNeeded} ` +
+        `(is the contract deployed at that address?)`
+    );
+  }
+  return result;
+}
+
 /// ~18 days of blob availability: 4096 epochs × 32 slots.
 export const BLOB_DA_HORIZON_BLOCKS = 4096 * 32;
 /// BlobGate.DEFAULT_MAX_AGE — half the horizon.
@@ -146,7 +167,7 @@ export async function checkBlobGate(eth, gate, app, opts = {}) {
   let locations = [];
   try {
     const anchorRes = await call(app, SELECTOR.blobAnchor);
-    anchor = "0x" + anchorRes.slice(2, 66).toLowerCase();
+    anchor = "0x" + requireReturnData(anchorRes, 32, "blobAnchor()").slice(2, 66).toLowerCase();
     const locRes = await call(app, SELECTOR.blobLocations);
     locations = decodeUintArray(locRes);
   } catch (err) {
@@ -284,8 +305,12 @@ async function currentBlockNumber(eth) {
 }
 
 function decodeUintArray(result) {
+  // A zero-length success is a codeless address, not an empty array.
+  requireReturnData(result, 64, "uint256[]");
   const raw = result.slice(2);
   const count = parseInt(raw.slice(64, 128), 16);
+  if (!Number.isFinite(count)) throw new Error("blobgate: uint256[] count is not a number");
+  requireReturnData(result, 64 + count * 32, "uint256[]");
   const out = [];
   for (let i = 0; i < count; i++) {
     const off = 128 + i * 64;
@@ -295,8 +320,11 @@ function decodeUintArray(result) {
 }
 
 function decodeBytes32Array(result) {
+  requireReturnData(result, 64, "bytes32[]");
   const raw = result.slice(2);
   const count = parseInt(raw.slice(64, 128), 16);
+  if (!Number.isFinite(count)) throw new Error("blobgate: bytes32[] count is not a number");
+  requireReturnData(result, 64 + count * 32, "bytes32[]");
   const out = [];
   for (let i = 0; i < count; i++) {
     const off = 128 + i * 64;
@@ -306,6 +334,7 @@ function decodeBytes32Array(result) {
 }
 
 function decodeTuple3(result) {
+  requireReturnData(result, 96, "liveness()");
   const raw = result.slice(2);
   return [
     BigInt("0x" + raw.slice(0, 64)),

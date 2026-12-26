@@ -381,3 +381,9 @@ test("O-7 repost: readBlobAnchor propagates a transport failure on blobLocations
   // a dead RPC must NOT be mistaken for "old gateway, fall back to blocks"
   await assert.rejects(() => readBlobAnchor("0xgateway", eth), /ECONNREFUSED/);
 });
+
+test("O-7: readBlobAnchor errors on a codeless gateway address (zero-length success)", async () => {
+  const { readBlobAnchor } = await import("../src/runtime.js");
+  const eth = { async request() { return "0x"; } };
+  await assert.rejects(() => readBlobAnchor("0xgateway", eth), /returned 0 bytes|deployed/);
+});
