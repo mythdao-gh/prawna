@@ -427,9 +427,38 @@ decode, with the length and parallel-array checks) and `BlobGitVerifier`
 (`verifiedState`, `requireRepoRef(journal, repoId, refName, commit)`,
 `requirePackMatches(anchorRoot, packHash)`). The Steel commitment check is
 injected as `ISteelValidator` so prawna carries no import on steel-restole. 14
-Foundry tests, built from the exact journal layout the guest emits (now 22,
-including six Base configID cases: both projected digests accepted, both
-upstream OP-steel digests and any foreign digest refused).
+Foundry tests, built from the exact journal layout the guest emits (now 25,
+including six Base configID cases and three receipt-check cases: a forged tail
+on a real commitment, a wrong image ID, and a zero image ID).
+
+**CRITICAL: the commitment does NOT authenticate the tail — a receipt check is
+required** (found 2026-12-25 while chasing t-8d6a's reorder note).
+
+`Steel.validateCommitment` validates only the 96-byte commitment `(id, digest,
+configID)` — the *block* — against `BLOCKHASH`. It says nothing about the bytes
+after it, and both come from calldata. So an attacker can take any recent
+block's commitment (a public value) and attach a **fabricated tail** claiming
+any repo/ref/anchor/commit; the commitment check still passes. A Forge probe
+confirmed it: with a validator that accepts any commitment, a fully fabricated
+journal was accepted (`requireRepoRef` returned the attacker's anchor). Nothing
+in my earlier tests caught it because the stub validator returned `ok` for
+everything and no test asserted that a *forged* tail is refused.
+
+The fix mirrors upstream Steel's consumer
+(`VERIFIER.verify(seal, IMAGE_ID, sha256(journalData))`): the receipt binds the
+**whole** journal — tail included — to the guest image. `BlobGitVerifier` now
+takes an `ISteelReceiptValidator` and an `imageId`, and `verifiedState(journal,
+seal)` requires, in order:
+
+1. **receipt** — `seal` proves a guest of `imageId` committed exactly these
+   journal bytes (`revert InvalidJournalProof`), then
+2. **commitment** — the journal's block is a real recent block on this chain.
+
+The two are complementary: receipt ⇒ these bytes are the guest's output;
+commitment ⇒ that output's block is real and in-window. Backends differ in what
+they commit (risc0 hashes sha256(journal); Airbender commits keccak256 as 8
+words), so the digest is the adapter's business — hence `verifyJournal` takes
+the journal bytes, not a digest. A zero `imageId` fails closed.
 
 **A tail extension is NOT fail-closed by `abi.decode`** (found by probing it):
 `abi.decode` ignores trailing data, so a journal whose tail gained a sixth

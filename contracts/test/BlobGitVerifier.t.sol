@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {BlobGitVerifier, BlobGitJournal, ISteelValidator} from "../src/BlobGitVerifier.sol";
+import {BlobGitVerifier, BlobGitJournal, ISteelValidator, ISteelReceiptValidator} from "../src/BlobGitVerifier.sol";
 
 interface Vm {
     function prank(address) external;
@@ -40,11 +40,36 @@ contract StubSteel is ISteelValidator {
     }
 }
 
+/// A faithful stand-in for the zkVM receipt verifier: `seal` must be the
+/// keccak256 of the journal the guest committed (the real adapter uses
+/// sha256 for risc0, keccak for Airbender — either way the point is that the
+/// seal binds the WHOLE journal, tail included).
+contract StubReceipts is ISteelReceiptValidator {
+    bytes32 public immutable image;
+    constructor(bytes32 image_) {
+        image = image_;
+    }
+    function sealFor(bytes calldata journal) external pure returns (bytes32) {
+        return keccak256(journal);
+    }
+    function verifyJournal(bytes32 imageId, bytes calldata journal, bytes calldata seal)
+        external
+        view
+        returns (bool)
+    {
+        if (imageId != image) return false;
+        if (seal.length != 32) return false;
+        return bytes32(seal) == keccak256(journal);
+    }
+}
+
 contract BlobGitVerifierTest {
     Vm constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
     BlobGitVerifier verifier;
     StubSteel steel;
+    StubReceipts receipts;
+    bytes32 constant IMAGE_ID = keccak256("blobgit-guest-image");
 
     uint256 constant REPO_ID = 7;
     bytes32 constant ANCHOR = keccak256("anchor-root");
@@ -82,7 +107,27 @@ contract BlobGitVerifierTest {
 
     function setUp() public {
         steel = new StubSteel();
-        verifier = new BlobGitVerifier(steel);
+        receipts = new StubReceipts(IMAGE_ID);
+        verifier = new BlobGitVerifier(steel, receipts, IMAGE_ID);
+    }
+
+    /// A seal binding exactly this journal (what the guest committed).
+    function _seal(bytes memory journal) internal pure returns (bytes memory) {
+        return abi.encodePacked(keccak256(journal));
+    }
+
+    /// verifiedState over a journal with a matching (honest-guest) seal.
+    function _verify(bytes memory journal) internal view returns (BlobGitJournal.RepoState memory) {
+        return verifier.verifiedState(journal, _seal(journal));
+    }
+
+    /// requireRepoRef over a journal with a matching (honest-guest) seal.
+    function _reqRef(bytes memory journal, uint256 repoId, bytes32 refName, bytes32 commit)
+        internal
+        view
+        returns (bytes32)
+    {
+        return verifier.requireRepoRef(journal, _seal(journal), repoId, refName, commit);
     }
 
     /// Build a journal exactly as steel-restole's BlobGitRead guest emits it:
@@ -143,7 +188,7 @@ contract BlobGitVerifierTest {
     // ── journal decoding (the layout t-8d6a finalized) ────────────────────
 
     function test_verifiedState_decodesTheFiveTailFields() public {
-        BlobGitJournal.RepoState memory s = verifier.verifiedState(_goodJournal());
+        BlobGitJournal.RepoState memory s = _verify(_goodJournal());
         assert(s.repoId == REPO_ID);
         assert(s.anchorRoot == ANCHOR);
         assert(s.refNames.length == 2 && s.refNames[0] == REF_MAIN && s.refNames[1] == REF_DEV);
@@ -169,20 +214,20 @@ contract BlobGitVerifierTest {
     function test_verifiedState_rejectsShortJournal() public {
         bytes memory short = new bytes(96 + 32);
         vm.expectRevert();
-        verifier.verifiedState(short);
+        _verify(short);
     }
 
     function test_verifiedState_revertsWhenSteelRejects() public {
         steel.set(true, false);
         steel.set(false, false);
         vm.expectRevert();
-        verifier.verifiedState(_goodJournal());
+        _verify(_goodJournal());
     }
 
     function test_verifiedState_revertsWhenSteelRevertsOutOfWindow() public {
         steel.set(true, true); // Steel reverts for an out-of-window block
         vm.expectRevert();
-        verifier.verifiedState(_goodJournal());
+        _verify(_goodJournal());
     }
 
     function test_verifiedState_rejectsMismatchedRefArrayLengths() public {
@@ -191,32 +236,32 @@ contract BlobGitVerifierTest {
             _two(REF_MAIN, REF_DEV), _one(COMMIT_MAIN), _two(BLOB_1, BLOB_2)
         );
         vm.expectRevert();
-        verifier.verifiedState(j);
+        _verify(j);
     }
 
     // ── dependency assertions ─────────────────────────────────────────────
 
     function test_requireRepoRef_acceptsProvenRef() public {
-        bytes32 root = verifier.requireRepoRef(_goodJournal(), REPO_ID, REF_MAIN, COMMIT_MAIN);
+        bytes32 root = _reqRef(_goodJournal(), REPO_ID, REF_MAIN, COMMIT_MAIN);
         assert(root == ANCHOR);
         // the second ref too
-        root = verifier.requireRepoRef(_goodJournal(), REPO_ID, REF_DEV, COMMIT_DEV);
+        root = _reqRef(_goodJournal(), REPO_ID, REF_DEV, COMMIT_DEV);
         assert(root == ANCHOR);
     }
 
     function test_requireRepoRef_rejectsUnprovenRef() public {
         vm.expectRevert();
-        verifier.requireRepoRef(_goodJournal(), REPO_ID, keccak256("refs/heads/nope"), COMMIT_MAIN);
+        _reqRef(_goodJournal(), REPO_ID, keccak256("refs/heads/nope"), COMMIT_MAIN);
     }
 
     function test_requireRepoRef_rejectsWrongCommit() public {
         vm.expectRevert();
-        verifier.requireRepoRef(_goodJournal(), REPO_ID, REF_MAIN, keccak256("other-commit"));
+        _reqRef(_goodJournal(), REPO_ID, REF_MAIN, keccak256("other-commit"));
     }
 
     function test_requireRepoRef_rejectsWrongRepoId() public {
         vm.expectRevert();
-        verifier.requireRepoRef(_goodJournal(), REPO_ID + 1, REF_MAIN, COMMIT_MAIN);
+        _reqRef(_goodJournal(), REPO_ID + 1, REF_MAIN, COMMIT_MAIN);
     }
 
     function test_requireRepoRef_rejectsEmptyBlobSet() public {
@@ -225,13 +270,13 @@ contract BlobGitVerifierTest {
             new bytes32[](0)
         );
         vm.expectRevert();
-        verifier.requireRepoRef(j, REPO_ID, REF_MAIN, COMMIT_MAIN);
+        _reqRef(j, REPO_ID, REF_MAIN, COMMIT_MAIN);
     }
 
     /// The second half of the bridge: the sync'd pack hash must equal the
     /// proven anchor root.
     function test_requirePackMatches_acceptsMatchingHash() public {
-        bytes32 root = verifier.requireRepoRef(_goodJournal(), REPO_ID, REF_MAIN, COMMIT_MAIN);
+        bytes32 root = _reqRef(_goodJournal(), REPO_ID, REF_MAIN, COMMIT_MAIN);
         verifier.requirePackMatches(root, ANCHOR);
     }
 
@@ -257,7 +302,7 @@ contract BlobGitVerifierTest {
             1000, keccak256("base-block"), BASE_MAINNET_CONFIG_ID, REPO_ID, ANCHOR,
             _two(REF_MAIN, REF_DEV), _two(COMMIT_MAIN, COMMIT_DEV), _two(BLOB_1, BLOB_2)
         );
-        BlobGitJournal.RepoState memory s = verifier.verifiedState(j);
+        BlobGitJournal.RepoState memory s = _verify(j);
         assert(s.repoId == REPO_ID && s.anchorRoot == ANCHOR);
     }
 
@@ -267,7 +312,7 @@ contract BlobGitVerifierTest {
             7, keccak256("sepolia-block"), BASE_SEPOLIA_CONFIG_ID, REPO_ID, ANCHOR,
             _one(REF_MAIN), _one(COMMIT_MAIN), _one(BLOB_1)
         );
-        assert(verifier.verifiedState(j).repoId == REPO_ID);
+        assert(_verify(j).repoId == REPO_ID);
     }
 
     /// A proof from a *different* prover/spec is refused at the validator, not
@@ -281,7 +326,7 @@ contract BlobGitVerifierTest {
             _one(REF_MAIN), _one(COMMIT_MAIN), _one(BLOB_1)
         );
         vm.expectRevert();
-        verifier.verifiedState(j);
+        _verify(j);
     }
 
     function test_verifiedState_rejectsUpstreamOpSteelBaseSepoliaConfigID() public {
@@ -291,7 +336,7 @@ contract BlobGitVerifierTest {
             _one(REF_MAIN), _one(COMMIT_MAIN), _one(BLOB_1)
         );
         vm.expectRevert();
-        verifier.verifiedState(j);
+        _verify(j);
     }
 
     function test_verifiedState_rejectsForeignConfigID() public {
@@ -301,7 +346,7 @@ contract BlobGitVerifierTest {
             _one(REF_MAIN), _one(COMMIT_MAIN), _one(BLOB_1)
         );
         vm.expectRevert();
-        verifier.verifiedState(j);
+        _verify(j);
     }
 
     /// The verifier must not accept a chain it was not configured for: a
@@ -309,7 +354,7 @@ contract BlobGitVerifierTest {
     function test_verifiedState_rejectsForeignKeyConfigID() public {
         steel.accept(BASE_MAINNET_CONFIG_ID);
         vm.expectRevert();
-        verifier.verifiedState(_goodJournal()); // prague-config
+        _verify(_goodJournal()); // prague-config
     }
 
     // ── tail strictness: a grown tail must fail, not silently decode ──────
@@ -325,7 +370,7 @@ contract BlobGitVerifierTest {
         // SIX fields: the canonical five plus an appended extra word
         bytes memory tail6 = abi.encode(REPO_ID, ANCHOR, a, c, h, uint256(12345));
         vm.expectRevert();
-        verifier.verifiedState(bytes.concat(commitment, tail6));
+        _verify(bytes.concat(commitment, tail6));
     }
 
     /// An *inserted* field already reverts in abi.decode (arrays read from the
@@ -337,6 +382,66 @@ contract BlobGitVerifierTest {
         bytes memory commitment = abi.encode(uint256(1000), keccak256("block-1000-hash"), keccak256("prague-config"));
         bytes memory tailIns = abi.encode(REPO_ID, ANCHOR, uint256(12345), a, c, h);
         vm.expectRevert();
-        verifier.verifiedState(bytes.concat(commitment, tailIns));
+        _verify(bytes.concat(commitment, tailIns));
+    }
+
+    // ── the receipt check: a fabricated tail must NOT be accepted ──────────
+
+    /// CRITICAL: `Steel.validateCommitment` validates only the 96-byte
+    /// commitment (the block), not the tail. Before the receipt check an
+    /// attacker could take a real recent block's (id, digest, configID) — all
+    /// public — and attach a fabricated tail claiming any repo/ref/anchor.
+    /// This test reproduces that forgery against a validator that accepts any
+    /// commitment, and asserts the receipt check refuses it.
+    function test_verifiedState_rejectsForgedTailOnRealCommitment() public {
+        // the attacker's journal: a commitment the Steel check would accept
+        // (StubSteel returns ok) plus a tail they invented
+        bytes32[] memory names = _one(keccak256("refs/heads/main"));
+        bytes32[] memory commits = _one(keccak256("attacker-chosen-commit"));
+        bytes32[] memory hashes = _one(keccak256("attacker-chosen-blob"));
+        bytes memory commitment = abi.encode(
+            uint256(1000), keccak256("a-real-recent-block-hash"), keccak256("prague-config")
+        );
+        bytes memory forgedTail =
+            abi.encode(uint256(7), keccak256("attacker-anchor"), names, commits, hashes);
+        bytes memory journal = bytes.concat(commitment, forgedTail);
+
+        // The commitment alone would pass (this is the hole, demonstrated).
+        (uint256 id, bytes32 digest, bytes32 configID) =
+            abi.decode(commitment, (uint256, bytes32, bytes32));
+        assert(steel.validateCommitment(id, digest, configID));
+
+        // A seal for a DIFFERENT journal (what an honest guest produced for the
+        // real state) must not authenticate this one.
+        bytes memory wrongSeal = _seal(_goodJournal());
+        vm.expectRevert();
+        verifier.verifiedState(journal, wrongSeal);
+
+        // Nor an empty seal, nor a fabricated one.
+        vm.expectRevert();
+        verifier.verifiedState(journal, "");
+        vm.expectRevert();
+        verifier.verifiedState(journal, abi.encodePacked(keccak256("made-up")));
+
+        // And the ref question is refused too, not just the decode.
+        vm.expectRevert();
+        verifier.requireRepoRef(journal, wrongSeal, 7, keccak256("refs/heads/main"), keccak256("attacker-chosen-commit"));
+    }
+
+    /// A seal for the wrong guest image is refused.
+    function test_verifiedState_rejectsWrongImageId() public {
+        bytes memory j = _goodJournal();
+        bytes memory seal = _seal(j);
+        BlobGitVerifier other = new BlobGitVerifier(steel, receipts, keccak256("some-other-guest"));
+        vm.expectRevert();
+        other.verifiedState(j, seal);
+    }
+
+    /// A verifier constructed with no image id refuses everything (fail closed).
+    function test_verifiedState_rejectsZeroImageId() public {
+        bytes memory j = _goodJournal();
+        BlobGitVerifier unconfigured = new BlobGitVerifier(steel, receipts, bytes32(0));
+        vm.expectRevert();
+        unconfigured.verifiedState(j, _seal(j));
     }
 }

@@ -85,10 +85,39 @@ interface ISteelValidator {
         returns (bool);
 }
 
+/// @notice Receipt verification: prove that `journal` is exactly what a zkVM
+/// guest of `imageId` committed.
+///
+/// ## Why this is REQUIRED and `ISteelValidator` alone is NOT enough
+///
+/// `Steel.validateCommitment` validates only the 96-byte commitment `(id,
+/// digest, configID)` — the *block* — against `BLOCKHASH`. It says nothing
+/// about the bytes after it. Since both come from calldata, an attacker can
+/// take any recent block's commitment (a public value) and attach a
+/// **fabricated tail** claiming any repo/ref/anchor they like; the commitment
+/// check still passes. Upstream Steel's consumer closes this by verifying the
+/// receipt: `VERIFIER.verify(seal, IMAGE_ID, sha256(journalData))`, which binds
+/// the *whole* journal — tail included — to the guest image. The guest already
+/// validated the state it read against that block, so the pair is:
+///
+///   receipt  ⇒ these journal bytes are this guest's output
+///   commitment ⇒ that output's block is a real recent block on this chain
+///
+/// Backends differ in what they commit (risc0: sha256(journal); Airbender
+/// commits keccak256 of the journal as 8 words), so the digest computation is
+/// the adapter's business — hence this takes the journal bytes, not a digest.
+interface ISteelReceiptValidator {
+    function verifyJournal(bytes32 imageId, bytes calldata journal, bytes calldata seal)
+        external
+        view
+        returns (bool);
+}
+
 /// @title BlobGitVerifier — check a BlobGit Steel journal and answer dependency
 /// questions about a repo. Stateless: every answer comes from the journal.
 contract BlobGitVerifier {
     error InvalidCommitment(uint256 id, bytes32 digest);
+    error InvalidJournalProof(bytes32 imageId);
     error WrongRepo(uint256 expected, uint256 proven);
     error RefNotProven(bytes32 refName, bytes32 expected, bytes32 proven);
     error NoBlobs();
@@ -97,19 +126,37 @@ contract BlobGitVerifier {
     /// @notice The Steel validation for the chain being read (see ISteelValidator).
     ISteelValidator public immutable steel;
 
-    constructor(ISteelValidator steel_) {
+    /// @notice The receipt verification that binds the journal's tail (see
+    /// ISteelReceiptValidator). Both this and `steel` are required: the
+    /// commitment alone does not authenticate the tail.
+    ISteelReceiptValidator public immutable receipts;
+
+    /// @notice The zkVM image ID the receipt must be for.
+    bytes32 public immutable imageId;
+
+    constructor(ISteelValidator steel_, ISteelReceiptValidator receipts_, bytes32 imageId_) {
         steel = steel_;
+        receipts = receipts_;
+        imageId = imageId_;
     }
 
-    /// @notice Validate the journal's Steel commitment, then decode the repo
-    /// state it proves. `validateCommitment` reverts for an out-of-window
-    /// block, so an archival read is rejected by construction; a guest reading
-    /// `Latest` is always in-window.
-    function verifiedState(bytes calldata journal)
+    /// @notice Authenticate the journal, then decode the repo state it proves.
+    ///
+    /// Both checks are required, in this order:
+    ///  1. **receipt** — `seal` proves a guest of `imageId` committed exactly
+    ///     these `journal` bytes (this is what authenticates the tail; without
+    ///     it a caller can attach a fabricated tail to a real commitment);
+    ///  2. **commitment** — the journal's block is a real recent block on this
+    ///     chain (`validateCommitment` reverts for a block outside the ~8191
+    ///     EIP-2935 window, so an archival read is rejected by construction).
+    function verifiedState(bytes calldata journal, bytes calldata seal)
         public
         view
         returns (BlobGitJournal.RepoState memory s)
     {
+        if (imageId == bytes32(0) || !receipts.verifyJournal(imageId, journal, seal)) {
+            revert InvalidJournalProof(imageId);
+        }
         (bytes memory commitment, bytes memory tail) = BlobGitJournal.split(journal);
         (uint256 id, bytes32 digest, bytes32 configID) =
             abi.decode(commitment, (uint256, bytes32, bytes32));
@@ -123,12 +170,14 @@ contract BlobGitVerifier {
     /// `refName` of repo `repoId` is at `commit`, with a non-empty blob set?
     /// @return anchorRoot the proven anchor root, for the caller's pack-hash
     ///         check (`requirePackMatches`).
-    function requireRepoRef(bytes calldata journal, uint256 repoId, bytes32 refName, bytes32 commit)
-        external
-        view
-        returns (bytes32 anchorRoot)
-    {
-        BlobGitJournal.RepoState memory s = verifiedState(journal);
+    function requireRepoRef(
+        bytes calldata journal,
+        bytes calldata seal,
+        uint256 repoId,
+        bytes32 refName,
+        bytes32 commit
+    ) external view returns (bytes32 anchorRoot) {
+        BlobGitJournal.RepoState memory s = verifiedState(journal, seal);
         if (s.repoId != repoId) revert WrongRepo(repoId, s.repoId);
         if (s.blobHashes.length == 0) revert NoBlobs();
         anchorRoot = s.anchorRoot;
