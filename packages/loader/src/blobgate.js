@@ -266,7 +266,7 @@ export async function checkBlobGate(eth, gate, app, opts = {}) {
           `(registry-backed anchor) — the client-side bound cannot be enforced`
       );
     }
-    const head = await currentBlockNumber(eth);
+    const head = await currentBlockNumber(eth, blockTag);
     const oldest = Math.min(...locations);
     const age = head > oldest ? head - oldest : 0;
     live = live && age <= opts.maxAge;
@@ -381,15 +381,30 @@ export async function readAnchor(eth, app) {
   return { anchor, hashes, locations };
 }
 
-async function currentBlockNumber(eth) {
+async function currentBlockNumber(eth, blockTag) {
   // NB: eth_blockNumber is a hex QUANTITY (minimal hex, e.g. "0x3e8"), not an
   // ABI-encoded 32-byte word — so it may be shorter than 32 bytes by design.
   // It must still be non-empty hex; "0x" (or anything malformed) is an error.
-  const hex = await eth.request({ method: "eth_blockNumber", params: [] });
-  if (typeof hex !== "string" || !/^0x[0-9a-fA-F]+$/.test(hex)) {
-    throw new Error(`blobgate: bad eth_blockNumber result: ${JSON.stringify(hex)}`);
+  //
+  // A pinned blockTag must be honoured here too: reading state at block N and
+  // then computing the age against `latest` would mix two blocks (the same
+  // "ignored parameter" bug as a dropped clock). Resolve the tag to a number.
+  if (blockTag === undefined || blockTag === "latest" || blockTag === "pending") {
+    const hex = await eth.request({ method: "eth_blockNumber", params: [] });
+    if (typeof hex !== "string" || !/^0x[0-9a-fA-F]+$/.test(hex)) {
+      throw new Error(`blobgate: bad eth_blockNumber result: ${JSON.stringify(hex)}`);
+    }
+    return Number(BigInt(hex));
   }
-  return Number(BigInt(hex));
+  if (typeof blockTag === "number") return blockTag;
+  if (typeof blockTag === "string" && /^0x[0-9a-fA-F]+$/.test(blockTag)) return Number(BigInt(blockTag));
+  if (typeof blockTag === "string" && /^[0-9]+$/.test(blockTag)) return Number(BigInt(blockTag));
+  // named tags ("safe", "finalized", "earliest") — ask the node for that block
+  const block = await eth.request({ method: "eth_getBlockByNumber", params: [blockTag, false] });
+  if (!block || typeof block.number !== "string") {
+    throw new Error(`blobgate: cannot resolve blockTag ${JSON.stringify(blockTag)}`);
+  }
+  return Number(BigInt(block.number));
 }
 
 function decodeUintArray(result) {

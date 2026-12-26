@@ -222,6 +222,16 @@ not a rewrite.
     honoured or cause a refusal — never silently dropped, defaulted, or
     fabricated.* Five instances across the two sides, all one family; the
     underscore-parameter tell is worth grepping for.
+    **A sixth instance (prawna), found with corelay's second tell** (`let _ = x;`
+    discards a parameter the same way `_x:` does): `checkBlobGate` honoured
+    `opts.blockTag` for every state read but `currentBlockNumber(eth)` always
+    read `latest` — so with a pinned tag it read state at block N and computed
+    the age against head, mixing two blocks. Fixed: a pinned `blockTag` is
+    resolved to that block's number (`eth_blockNumber` only for latest/pending;
+    `eth_getBlockByNumber` for named tags) and used for the age too. The bug
+    shape is the same as a dropped clock: a caller-supplied bound used in one
+    place and ignored in another. Remaining hardcoded `latest` are in functions
+    that take no `blockTag` option (so nothing is ignored).
   - **ordering + authority**: `_requireBlobGate` is a view called before any
     state write, so a refusal leaves `batchCount` and the commit slot untouched
     (pinned by a new messaging test); `setBlobGate` is member-callable and

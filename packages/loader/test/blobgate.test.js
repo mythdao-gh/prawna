@@ -490,3 +490,26 @@ test("checkBlobGate: a client maxAge is refused when the app reports no blob loc
     /maxAge 50 requested but the app reports no blob locations/
   );
 });
+
+// "Ignored parameter" family, prawna instance: a pinned blockTag must be used
+// for the age computation too, not just for the state reads. Mixing a read at
+// block N with an age against `latest` is the same mistake as a dropped clock.
+test("checkBlobGate: a pinned blockTag is honoured for the age computation", async () => {
+  const PINNED = 500;
+  // every read must carry the pinned tag; eth_blockNumber must not be used
+  const eth2 = {
+    async request({ method, params }) {
+      if (method === "eth_blockNumber") throw new Error("must not use eth_blockNumber for a pinned tag");
+      if (method === "eth_getCode") return "0x";
+      const tag = params[1];
+      assert.equal(tag, PINNED, "every read uses the pinned tag");
+      const sel = params[0].data.slice(0, 10);
+      if (sel === SELECTOR.blobAnchor) return "0x" + word("0x" + "ab".repeat(32));
+      if (sel === SELECTOR.blobLocations) return "0x" + word(32) + word(1) + word(490); // age 10 at block 500
+      if (sel === SELECTOR.liveness) return "0x" + word(1) + word(10) + word(1);
+      throw new Error(`unexpected ${sel}`);
+    },
+  };
+  const res = await checkBlobGate(eth2, "0xgate", "0xapp", { blockTag: PINNED, maxAge: 100 });
+  assert.equal(res.live, true, "age 10 at the pinned block 500 <= maxAge 100");
+});
