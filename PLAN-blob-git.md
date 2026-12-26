@@ -88,7 +88,41 @@ not a rewrite.
   availability proof (KZG in-EVM via `BlobKzg`, or a Steel proof over a repo
   state, §3) slots in behind the same `IAttestationVerifier` seam.
 
-Nothing here blocks on §3: the gate landed, and the two adapters are small.
+**Status of the two adapters (2026-12-25):**
+
+- **corelay: LANDED** (`04168c4`) — `src/blob_gate.rs` implements corelay's
+  `Gate` trait against `BlobGate` (`enforced(app)` then `liveness(app)`;
+  not-enforced → granted like `requireLive`; unanchored / stale → denied with a
+  reason; live → granted), plus `max_age()` / `require_live()` preflight and a
+  `--chat-gate "blob:<blobGate>:<anchorApp>"` CLI. Two things it got right that
+  this plan should record:
+  - **grant TTL is bounded, not `u64::MAX`:** liveness ages with blocks, so a
+    long-lived cached grant would defeat the gate. TTL is
+    `min(60s, remaining_blocks × 12s)` with `remaining = maxAge − oldestAge`.
+  - **gate substitution was not signed in its v1 announcement** (the binding
+    message omitted the gate addresses despite the registry's comments saying
+    otherwise). Fixed in a v2 wire bump that now covers
+    `streamId || endpointId || mediaGate || chatGate || anchorApp || expiry`,
+    with a test that swapping any of them fails the signature. A breaking wire
+    change for v1 announcements; messaging batches unaffected.
+  - Ownership decision: the adapter stays **in corelay**, not in `myth-messaging`,
+    because PLAN.md R-3 forbids coupling the messaging core to one gate
+    contract, and anything in `myth-messaging` becomes a dependency of the ZK
+    proof path. If a second consumer appears, lift it to a `corelay-gate` crate.
+  - It reads `liveness`/`enforced`/`maxAgeOf` over RPC rather than linking
+    `prawna-blob`, because the contract is the authority and the crate does not
+    model `enforced`/`maxAgeOf`. Two notes it left on the contract: keep the
+    unanchored `oldestAge = type(uint256).max` sentinel (it saturates U256→u64),
+    and be aware that an on-chain `requireLive` would make the anchor root,
+    `blobLocations` and `block.number` **public inputs** of any batch proof — so
+    a "this batch was valid" verdict could no longer be derived from calldata
+    alone.
+- **messaging: not started.** `GroupRegistry.commitFullBatch` calling
+  `requireLive(app)` is the messaging half of §2 and still belongs upstream;
+  corelay calls the gate client-side before signing instead. The ZK consequence
+  above must be written down before that lands.
+
+Nothing here blocks on §3: the gate landed, and the messaging adapter is small.
 
 ## 3. Git hosting over the blob anchor system
 

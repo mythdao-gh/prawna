@@ -15,6 +15,10 @@
 // matching the loader's O-3 rule.
 
 /// keccak256 selectors (BlobGate.sol). Kept literal so this file has no deps.
+///
+/// Cross-repo ABI contract: corelay's Rust adapter independently derives
+/// `liveness(address)` / `requireLive(address)` from their signatures in its
+/// tests (`src/blob_gate.rs`), so a rename here is a breaking change for it.
 export const SELECTOR = {
   liveness: "0x489de77c", // liveness(address)
   requireLive: "0x4ce5a06b", // requireLive(address)
