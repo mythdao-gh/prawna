@@ -15,13 +15,27 @@ contract StubSteel is ISteelValidator {
     bool public ok = true;
     bool public reverts;
 
+    /// When non-zero, only this configID is accepted (the shape `Steel.sol`
+    /// has: it knows a fixed set of chain-spec digests and returns false for
+    /// anything else). Zero accepts any configID (the plain stub mode).
+    bytes32 public acceptedConfigID;
+
     function set(bool ok_, bool reverts_) external {
         ok = ok_;
         reverts = reverts_;
     }
 
-    function validateCommitment(uint256, bytes32, bytes32) external view returns (bool) {
+    function accept(bytes32 configID) external {
+        acceptedConfigID = configID;
+    }
+
+    function validateCommitment(uint256, bytes32, bytes32 configID)
+        external
+        view
+        returns (bool)
+    {
         if (reverts) revert("InvalidCommitmentBlockNumber");
+        if (acceptedConfigID != bytes32(0) && configID != acceptedConfigID) return false;
         return ok;
     }
 }
@@ -41,6 +55,23 @@ contract BlobGitVerifierTest {
     bytes32 constant BLOB_1 = keccak256("blob-1");
     bytes32 constant BLOB_2 = keccak256("blob-2");
 
+    // steel-restole 2bf9b76: Base is an OP-stack chain, so its ChainSpec is the
+    // Ethereum SpecId ladder projected at the OP fork timestamps. The digest
+    // therefore differs from upstream risc0-op-steel's BASE_MAINNET_CHAIN_SPEC
+    // (which hashes OpSpecIds) — do NOT mix a proof from a real OP-steel Base
+    // prover with these. Steel.sol knows these two; so must the validator you
+    // inject into BlobGitVerifier.
+    bytes32 constant BASE_MAINNET_CONFIG_ID =
+        0xacdf350bc334c2f181935d5561c237f00848417fc173cd0cc51a3457b9ce0408;
+    bytes32 constant BASE_SEPOLIA_CONFIG_ID =
+        0x202282dfd194679c471f446981a01db38ef93a967c19cfc1596f92a45ac1de69;
+    // Upstream risc0-op-steel's BASE_MAINNET_CHAIN_SPEC.digest() (0xd16332d7…13ef)
+    // is deliberately NOT accepted by the projected spec. We do not pin its full
+    // value here (the prefix/suffix is all that was quoted; inventing the middle
+    // would be a fake constant) — a stand-in "some other chain's digest" is
+    // enough to prove the validator's pin rejects anything it doesn't know.
+    bytes32 constant SOME_OTHER_CONFIG_ID = keccak256("some-other-chain-spec");
+
     function setUp() public {
         steel = new StubSteel();
         verifier = new BlobGitVerifier(steel);
@@ -58,7 +89,22 @@ contract BlobGitVerifierTest {
         bytes32[] memory commits,
         bytes32[] memory hashes
     ) internal pure returns (bytes memory) {
-        bytes memory commitment = abi.encode(blockNumber, blockHash, keccak256("prague-config"));
+        return _journalWithConfig(
+            blockNumber, blockHash, keccak256("prague-config"), repoId, anchorRoot, names, commits, hashes
+        );
+    }
+
+    function _journalWithConfig(
+        uint256 blockNumber,
+        bytes32 blockHash,
+        bytes32 configID,
+        uint256 repoId,
+        bytes32 anchorRoot,
+        bytes32[] memory names,
+        bytes32[] memory commits,
+        bytes32[] memory hashes
+    ) internal pure returns (bytes memory) {
+        bytes memory commitment = abi.encode(blockNumber, blockHash, configID);
         bytes memory tail = abi.encode(repoId, anchorRoot, names, commits, hashes);
         return bytes.concat(commitment, tail);
     }
@@ -189,5 +235,51 @@ contract BlobGitVerifierTest {
     function test_requirePackMatches_rejectsZeroAnchor() public {
         vm.expectRevert();
         verifier.requirePackMatches(bytes32(0), bytes32(0));
+    }
+
+    // ── Base (8453): the configID is the validator's pin, not the verifier's ──
+
+    /// The verifier pins no configID of its own — it forwards the journal's
+    /// configID to the injected validator, so the chain-spec digest lives in
+    /// exactly one place (Steel.sol / its adapter). A Base journal validates
+    /// when the validator knows the Base mainnet digest.
+    function test_verifiedState_acceptsBaseMainnetConfigID() public {
+        steel.accept(BASE_MAINNET_CONFIG_ID);
+        bytes memory j = _journalWithConfig(
+            1000, keccak256("base-block"), BASE_MAINNET_CONFIG_ID, REPO_ID, ANCHOR,
+            _two(REF_MAIN, REF_DEV), _two(COMMIT_MAIN, COMMIT_DEV), _two(BLOB_1, BLOB_2)
+        );
+        BlobGitJournal.RepoState memory s = verifier.verifiedState(j);
+        assert(s.repoId == REPO_ID && s.anchorRoot == ANCHOR);
+    }
+
+    function test_verifiedState_acceptsBaseSepoliaConfigID() public {
+        steel.accept(BASE_SEPOLIA_CONFIG_ID);
+        bytes memory j = _journalWithConfig(
+            7, keccak256("sepolia-block"), BASE_SEPOLIA_CONFIG_ID, REPO_ID, ANCHOR,
+            _one(REF_MAIN), _one(COMMIT_MAIN), _one(BLOB_1)
+        );
+        assert(verifier.verifiedState(j).repoId == REPO_ID);
+    }
+
+    /// A proof from a *different* prover/spec (upstream risc0-op-steel's Base
+    /// digest, or any other chain's) is refused at the validator, not silently
+    /// accepted: the pin is the validator's, so mixing provers fails closed.
+    function test_verifiedState_rejectsForeignConfigID() public {
+        steel.accept(BASE_MAINNET_CONFIG_ID);
+        bytes memory j = _journalWithConfig(
+            1000, keccak256("base-block"), SOME_OTHER_CONFIG_ID, REPO_ID, ANCHOR,
+            _one(REF_MAIN), _one(COMMIT_MAIN), _one(BLOB_1)
+        );
+        vm.expectRevert();
+        verifier.verifiedState(j);
+    }
+
+    /// The verifier must not accept a chain it was not configured for: a
+    /// test-spec (prague) configID is refused when the validator pins Base.
+    function test_verifiedState_rejectsForeignKeyConfigID() public {
+        steel.accept(BASE_MAINNET_CONFIG_ID);
+        vm.expectRevert();
+        verifier.verifiedState(_goodJournal()); // prague-config
     }
 }

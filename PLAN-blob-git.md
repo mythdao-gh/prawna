@@ -427,14 +427,40 @@ decode, with the length and parallel-array checks) and `BlobGitVerifier`
 (`verifiedState`, `requireRepoRef(journal, repoId, refName, commit)`,
 `requirePackMatches(anchorRoot, packHash)`). The Steel commitment check is
 injected as `ISteelValidator` so prawna carries no import on steel-restole. 14
-Foundry tests, built from the exact journal layout the guest emits.
+Foundry tests, built from the exact journal layout the guest emits (now 18,
+including the four Base configID cases).
 
-**Target chain is a REAL blocker**: `EthChainSpec::from_chain_id` knows only
-`1`, `11155111`, `560048`, `5733100018`, `5733100019` — **Base (8453) is not
-in that list**, and prawna's plan (R-8) targets Base. A guest on Base panics on
-an unknown chain id until steel-restole adds a `Base` `ChainSpec` (fork
-timestamps from Base's own hardfork schedule). Until then the bridge is
-testable on mainnet/Sepolia/Hoodi only.
+**Target chain — resolved (steel-restole `2bf9b76`).** `BASE_MAINNET_CHAIN_SPEC`
+(8453) and `BASE_SEPOLIA_CHAIN_SPEC` (84532) exist; a guest run on chain id
+8453 works end to end and `Steel.sol` knows both configIDs. **But Base is an
+OP-stack chain, so the spec is a *projection***: steel-restole never vendored
+`risc0-op-steel` (`OpSpecId`/`OpEvmFactory`/`OpBlockHeader`/`OpEvmInput`), so
+the OP fork ladder was mapped onto the Ethereum `SpecId` ladder at the same
+timestamps (`OpSpecId::into_eth_spec()`), and the digest hashes Ethereum
+`SpecId`s rather than `OpSpecId`s. **Consequence for a deployer — two rules:**
+
+- pin the **projected** configIDs, not upstream's:
+  Base mainnet `0xacdf350bc334c2f181935d5561c237f00848417fc173cd0cc51a3457b9ce0408`,
+  Base Sepolia `0x202282dfd194679c471f446981a01db38ef93a967c19cfc1596f92a45ac1de69`
+  (both confirmed in `steel-core` digest tests and `Steel.sol`);
+- **do NOT mix** a proof from a real `risc0-op-steel` Base prover (its
+  `BASE_MAINNET_CHAIN_SPEC.digest()` is `0xd16332d7…13ef`) with a verifier
+  pinning these. The two provers are not interchangeable.
+
+`BlobGitVerifier` pins no configID itself — it forwards the journal's configID
+to the injected `ISteelValidator`, so the digest lives in exactly one place
+(Steel.sol or the adapter). Pinned by tests: a Base mainnet and a Base Sepolia
+journal validate when the validator knows that digest, and any other digest
+(another chain's, or the upstream OP-steel one) is refused. Two honest gaps in
+the projection: (1) Base has RIP-7212 `P256VERIFY` (0x100) from Fjord, inside
+the Cancun window, while the Ethereum ladder enables it only at Osaka — a view
+call touching `0x100` before Azul would diverge. `BlobGit`'s read calls are
+pure storage reads (`refsBatch`/`blobAnchorOf`/`blobHashesOf`) so they are
+unaffected; a consumer doing a P256VERIFY view call on Base before Azul would
+be wrong. (2) OP-only tx semantics (deposit txs, L1 data fee) are not modelled
+— irrelevant to `eth_call`-style view calls. Harness note: anvil infers
+`optimism` for chain id 8453, so steel-restole's test passes `--network
+ethereum` to stay on the Ethereum fork ladder.
 
 **The four-step guest flow** (the oracle pattern; do NOT hand-build
 `EthEvmInput` — a partial input panics with `MPT: Unresolved node access` when
@@ -568,6 +594,13 @@ hash. Most repos fit in one or a few blobs.
 
 ## 4. Change log
 
+- **v5 (2026-12-25)** — Base unblocked: steel-restole `2bf9b76` adds
+  `BASE_MAINNET_CHAIN_SPEC` (8453) and `BASE_SEPOLIA_CHAIN_SPEC` (84532). The
+  spec is a **projection** of the OP fork ladder onto the Ethereum `SpecId`
+  ladder (risc0-op-steel was never vendored), so its configIDs differ from
+  upstream's — pinned in `BlobGitVerifier.t.sol` with the "don't mix provers"
+  rule, the two projection gaps (RIP-7212 0x100 pre-Azul; OP tx semantics), and
+  the anvil `--network ethereum` harness note. 18 Foundry tests.
 - **v4 (2026-12-25)** — steel-restole's guest landed (`dee88c0`) on risc0/Ziren/
   Airbender; §3.4 records the FINAL journal layout (flat `abi_encode_params`
   tail, plus `blobHashes`, two parallel arrays), the `BlobGitRead` seam, the
