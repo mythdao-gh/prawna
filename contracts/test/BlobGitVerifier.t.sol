@@ -65,11 +65,19 @@ contract BlobGitVerifierTest {
         0xacdf350bc334c2f181935d5561c237f00848417fc173cd0cc51a3457b9ce0408;
     bytes32 constant BASE_SEPOLIA_CONFIG_ID =
         0x202282dfd194679c471f446981a01db38ef93a967c19cfc1596f92a45ac1de69;
-    // Upstream risc0-op-steel's BASE_MAINNET_CHAIN_SPEC.digest() (0xd16332d7…13ef)
-    // is deliberately NOT accepted by the projected spec. We do not pin its full
-    // value here (the prefix/suffix is all that was quoted; inventing the middle
-    // would be a fake constant) — a stand-in "some other chain's digest" is
-    // enough to prove the validator's pin rejects anything it doesn't know.
+    // Upstream `risc0-op-steel`'s digests for the same two chains. The projected
+    // specs deliberately do NOT return these (upstream hashes OpSpecId
+    // discriminants 100..=109; the projection hashes Ethereum SpecIds), so they
+    // are explicit negatives: a real OP-steel Base proof must be refused.
+    // Verified in steel-restole 52232df (both a from-source read and an
+    // independent recomputation of the tagged-struct digest, pinned by
+    // `upstream_op_digest_is_reproducible` and by `Steel.sol`'s
+    // UPSTREAM_OP_BASE_*_CONFIG_ID constants, which `configID()` never returns).
+    bytes32 constant UPSTREAM_OP_BASE_MAINNET_CONFIG_ID =
+        0xd16332d74ced8e4fa1cc0810be6d01ea607018745cba80c230a4b79498c513ef;
+    bytes32 constant UPSTREAM_OP_BASE_SEPOLIA_CONFIG_ID =
+        0x3519660d6ecbd34367740f5ca18449cba8b389594f69f177bbf21c46e505c61e;
+    // any other chain's digest — also refused
     bytes32 constant SOME_OTHER_CONFIG_ID = keccak256("some-other-chain-spec");
 
     function setUp() public {
@@ -262,9 +270,30 @@ contract BlobGitVerifierTest {
         assert(verifier.verifiedState(j).repoId == REPO_ID);
     }
 
-    /// A proof from a *different* prover/spec (upstream risc0-op-steel's Base
-    /// digest, or any other chain's) is refused at the validator, not silently
-    /// accepted: the pin is the validator's, so mixing provers fails closed.
+    /// A proof from a *different* prover/spec is refused at the validator, not
+    /// silently accepted: the pin is the validator's, so mixing provers fails
+    /// closed. The upstream `risc0-op-steel` Base digest is the sharp case —
+    /// same chain, different ladder (OpSpecId vs SpecId).
+    function test_verifiedState_rejectsUpstreamOpSteelBaseMainnetConfigID() public {
+        steel.accept(BASE_MAINNET_CONFIG_ID);
+        bytes memory j = _journalWithConfig(
+            1000, keccak256("base-block"), UPSTREAM_OP_BASE_MAINNET_CONFIG_ID, REPO_ID, ANCHOR,
+            _one(REF_MAIN), _one(COMMIT_MAIN), _one(BLOB_1)
+        );
+        vm.expectRevert();
+        verifier.verifiedState(j);
+    }
+
+    function test_verifiedState_rejectsUpstreamOpSteelBaseSepoliaConfigID() public {
+        steel.accept(BASE_SEPOLIA_CONFIG_ID);
+        bytes memory j = _journalWithConfig(
+            7, keccak256("sepolia-block"), UPSTREAM_OP_BASE_SEPOLIA_CONFIG_ID, REPO_ID, ANCHOR,
+            _one(REF_MAIN), _one(COMMIT_MAIN), _one(BLOB_1)
+        );
+        vm.expectRevert();
+        verifier.verifiedState(j);
+    }
+
     function test_verifiedState_rejectsForeignConfigID() public {
         steel.accept(BASE_MAINNET_CONFIG_ID);
         bytes memory j = _journalWithConfig(

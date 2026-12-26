@@ -427,8 +427,9 @@ decode, with the length and parallel-array checks) and `BlobGitVerifier`
 (`verifiedState`, `requireRepoRef(journal, repoId, refName, commit)`,
 `requirePackMatches(anchorRoot, packHash)`). The Steel commitment check is
 injected as `ISteelValidator` so prawna carries no import on steel-restole. 14
-Foundry tests, built from the exact journal layout the guest emits (now 18,
-including the four Base configID cases).
+Foundry tests, built from the exact journal layout the guest emits (now 20,
+including six Base configID cases: both projected digests accepted, both
+upstream OP-steel digests and any foreign digest refused).
 
 **Target chain — resolved (steel-restole `2bf9b76`).** `BASE_MAINNET_CHAIN_SPEC`
 (8453) and `BASE_SEPOLIA_CHAIN_SPEC` (84532) exist; a guest run on chain id
@@ -443,9 +444,15 @@ timestamps (`OpSpecId::into_eth_spec()`), and the digest hashes Ethereum
   Base mainnet `0xacdf350bc334c2f181935d5561c237f00848417fc173cd0cc51a3457b9ce0408`,
   Base Sepolia `0x202282dfd194679c471f446981a01db38ef93a967c19cfc1596f92a45ac1de69`
   (both confirmed in `steel-core` digest tests and `Steel.sol`);
-- **do NOT mix** a proof from a real `risc0-op-steel` Base prover (its
-  `BASE_MAINNET_CHAIN_SPEC.digest()` is `0xd16332d7…13ef`) with a verifier
-  pinning these. The two provers are not interchangeable.
+- **do NOT mix** a proof from a real `risc0-op-steel` Base prover with a
+  verifier pinning these. The two provers are not interchangeable. Upstream's
+  digests are pinned as *explicit negatives* in the tests:
+  Base mainnet `0xd16332d74ced8e4fa1cc0810be6d01ea607018745cba80c230a4b79498c513ef`,
+  Base Sepolia `0x3519660d6ecbd34367740f5ca18449cba8b389594f69f177bbf21c46e505c61e`
+  (reproduced two ways in steel-restole `52232df`: read from upstream's own
+  test constants, and recomputed from the tagged-struct digest over the OP
+  ladder; `Steel.sol` exposes them as `UPSTREAM_OP_BASE_*_CONFIG_ID` but
+  `configID()` never returns them).
 
 `BlobGitVerifier` pins no configID itself — it forwards the journal's configID
 to the injected `ISteelValidator`, so the digest lives in exactly one place
@@ -599,8 +606,10 @@ hash. Most repos fit in one or a few blobs.
   spec is a **projection** of the OP fork ladder onto the Ethereum `SpecId`
   ladder (risc0-op-steel was never vendored), so its configIDs differ from
   upstream's — pinned in `BlobGitVerifier.t.sol` with the "don't mix provers"
-  rule, the two projection gaps (RIP-7212 0x100 pre-Azul; OP tx semantics), and
-  the anvil `--network ethereum` harness note. 18 Foundry tests.
+  rule (both upstream OP-steel digests as explicit negatives, `52232df`), the
+  two projection gaps (RIP-7212 0x100 pre-Azul; OP tx semantics), and the
+  anvil `--network ethereum` harness note. 20 Foundry tests in the verifier
+  suite (124 across prawna).
 - **v4 (2026-12-25)** — steel-restole's guest landed (`dee88c0`) on risc0/Ziren/
   Airbender; §3.4 records the FINAL journal layout (flat `abi_encode_params`
   tail, plus `blobHashes`, two parallel arrays), the `BlobGitRead` seam, the
