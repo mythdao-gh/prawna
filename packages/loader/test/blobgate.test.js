@@ -106,3 +106,41 @@ test("gateTransactions: submits while live, refuses when stale", async () => {
   await assert.rejects(() => blocked({ to: "0x2" }), (e) => e.code === "stale");
   assert.equal(sent, 1, "the submitter must not run when the gate refuses");
 });
+
+test("checkBlobGate: a DataRegistry-backed app (no direct anchor source) is supported", async () => {
+  // The app does NOT expose blobAnchor()/blobLocations(); liveness() answers
+  // live with blobCount 0 (the registry owns the horizon).
+  const eth = {
+    async request({ method, params }) {
+      if (method === "eth_blockNumber") return "0x3e8";
+      assert.equal(method, "eth_call");
+      const to = params[0].to.toLowerCase();
+      const sel = params[0].data.slice(0, 10);
+      if (to === "0xapp") throw new Error("not a direct anchor source");
+      if (to === "0xgate" && sel === SELECTOR.liveness) {
+        return "0x" + word(1) + word(0) + word(0);
+      }
+      throw new Error(`unexpected ${to} ${sel}`);
+    },
+  };
+  const res = await checkBlobGate(eth, "0xgate", "0xapp");
+  assert.equal(res.live, true);
+  assert.equal(res.anchor, null, "no direct anchor to report");
+  assert.match(res.reason, /registry-backed/);
+});
+
+test("checkBlobGate: a registry-backed app whose commitment is unavailable is not live", async () => {
+  const eth = {
+    async request({ method, params }) {
+      if (method === "eth_blockNumber") return "0x3e8";
+      const to = params[0].to.toLowerCase();
+      const sel = params[0].data.slice(0, 10);
+      if (to === "0xapp") throw new Error("not a direct anchor source");
+      if (to === "0xgate" && sel === SELECTOR.liveness) return "0x" + word(0) + word(0) + word(0);
+      throw new Error(`unexpected ${to} ${sel}`);
+    },
+  };
+  const res = await checkBlobGate(eth, "0xgate", "0xapp");
+  assert.equal(res.live, false);
+  assert.match(res.reason, /no live anchor/);
+});

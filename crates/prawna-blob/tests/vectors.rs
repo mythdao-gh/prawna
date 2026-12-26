@@ -20,7 +20,10 @@ fn versioned_hash_matches_js() {
     let c = [0x61u8; 48];
     let vh = versioned_hash(&c);
     let hex: String = vh.iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(hex, "01daac0ee9998dfcad6c9c0970da5ca411c86233a944c25b47566f6a7bc1ddd5");
+    assert_eq!(
+        hex,
+        "01daac0ee9998dfcad6c9c0970da5ca411c86233a944c25b47566f6a7bc1ddd5"
+    );
 }
 
 #[test]
@@ -96,7 +99,10 @@ fn liveness_matches_blob_gate_semantics() {
 fn split_rejects_bad_magic_and_length() {
     let mut payload = encode_blob_payload(b"{}", &[]);
     payload[0] = b'X';
-    assert_eq!(split_blob_payload(&payload, 2, &[]), Err(BlobError::BadMagic));
+    assert_eq!(
+        split_blob_payload(&payload, 2, &[]),
+        Err(BlobError::BadMagic)
+    );
     let payload = encode_blob_payload(b"{}", &[]);
     assert_eq!(
         split_blob_payload(&payload, 99, &[]),

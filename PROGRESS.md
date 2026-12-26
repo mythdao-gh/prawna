@@ -154,10 +154,20 @@ the app's frontend is no longer reconstructible from chain-committed blobs.
 
 - `contracts/src/BlobGate.sol`: `liveness(app) -> (live, oldestAge, blobCount)`,
   `requireLive(app)` (reverts unless live when `enforced[app]`),
-  `requireLivePayload(app, payload)` (also `sha256(payload) == blobAnchor`),
+  `requireLivePayload(app, payload)` (also `sha256(payload) == root`),
   `setEnforcement(app, on, maxAge)` (owner). Staleness = oldest
   `blobLocations[i]` older than `maxAge` (default `DEFAULT_MAX_AGE =
-  4096*32/2` blocks, half the ~18 day retention). 13 Foundry tests.
+  4096*32/2` blocks, half the ~18 day retention). 22 Foundry tests.
+  **Pluggable anchor source** (`AnchorKind`): `Direct` (the app IS a
+  PrawnaGateway-shaped source) or `DataRegistryCommitment` (the app is a
+  `mythdao/blobs` `DataRegistry` commitment id; the gate then uses the
+  registry's `isAvailable` — which hard-stops at the FULL horizon — as its
+  answer, no duplicated versioned-hash binding). `resolveAnchor` never reverts,
+  so a reporting view can name the reason. **Two thresholds, one constant**:
+  the registry hard-stops at the full window, the gate warns at `maxAge`
+  (half). Confirmed with the blobvernance session, which now pins
+  `BLOB_DA_HORIZON_BLOCKS == 4096*32` in all three `@mythdao/blobs` mirrors
+  (they also fixed `isAvailable` returning `viaBlob = true` past the horizon).
 - `packages/loader/src/blobgate.js`: `checkBlobGate` / `assertBlobGate` /
   `gateTransactions({ eth, gate, app, submit })` preflight via `eth_call`
   only (no ethers at runtime), `BlobGateError.code` = stale | unanchored |

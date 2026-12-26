@@ -27,16 +27,74 @@ pragma solidity ^0.8.28;
 /// verification (blob bytes, commitment, proof) is `PrawnaGateway.verifyBlob`
 /// with `BlobKzg`; a consumer that wants both calls `requireLive` (cheap,
 /// per-transaction) and verifies actual blobs once (e.g. on a load path).
+///
+/// ## Pluggable anchor source
+///
+/// An app's anchor is resolved through a per-app source, so the gate is not
+/// coupled to one registry:
+///
+///   - `AnchorKind.Direct` (default): `app` is an `IBlobAnchorSource` itself —
+///     a `PrawnaGateway` or anything with the same three views
+///     (`blobAnchor()` / `blobHashes()` / `blobLocations()`). Freshness is the
+///     per-blob `maxAge` check below.
+///   - `AnchorKind.DataRegistryCommitment`: `app` is a `mythdao/blobs`
+///     DataRegistry commitment id (`anchorRef[app]`). The registry's
+///     `isAvailable` already enforces the FULL retention horizon on the
+///     blob/proof routes, so the gate uses that as the hard stop and does not
+///     duplicate the versioned-hash binding. Publishing there already rejects a
+///     blob-anchored commitment whose `blobhash(i)` differs, so a claimant
+///     cannot point at someone else's blob.
+///
+/// Two thresholds, one constant: the registry hard-stops at the full window
+/// (`4096 epochs × 32 slots`), the gate warns/reports staleness at `maxAge`
+/// (default half the window) so an app can re-post before it goes dark.
 interface IBlobAnchorSource {
     function blobAnchor() external view returns (bytes32);
     function blobHashes() external view returns (bytes32[] memory);
     function blobLocations() external view returns (uint256[] memory);
 }
 
+/// @notice Read surface of the `mythdao/blobs` DataRegistry (resolved by name so
+/// BlobGate carries no import on that package).
+interface IDataRegistryLike {
+    function isAvailable(bytes32 commitmentId) external view returns (bool);
+    function recordOf(bytes32 commitmentId)
+        external
+        view
+        returns (
+            bytes32 schemeId,
+            bytes32 commitment,
+            bytes32 blobVersionedHash,
+            address publisher,
+            uint64 publishedAt,
+            uint64 availableUntil,
+            string memory archiveURI,
+            bool exists
+        );
+}
+
+/// @notice How an app addresses its anchor.
+enum AnchorKind {
+    /// `app` IS an IBlobAnchorSource (a PrawnaGateway or equivalent).
+    Direct,
+    /// `app` is a DataRegistry commitment: `anchorRef[app]` is the commitmentId.
+    DataRegistryCommitment
+}
+
+/// @notice A resolved anchor: the content root plus the blobs backing it.
+/// `locations` is empty when the source cannot report them (a DataRegistry
+/// commitment), in which case the registry's own horizon check is the timing.
+struct AnchorView {
+    bytes32 root;
+    bytes32[] hashes;
+    uint256[] locations;
+    bool ok;
+    bool live;
+}
+
 /// @title BlobGate
-/// @notice Stateless library-style gate plus a small configurable registry the
-/// same way `AttestationGate` is configured: one shared instance answers for many
-/// apps, keyed by the app's anchor-source contract.
+/// @notice One shared instance answers for many apps, keyed by the app's anchor
+/// source, the same way `AttestationGate` is configured.
 contract BlobGate {
     /// Default staleness bound: half of the ~18 day retention window
     /// (4096 epochs × 32 slots), leaving the other half as repost headroom.
@@ -47,10 +105,20 @@ contract BlobGate {
     mapping(address => uint256) public maxAgeOf;
     /// @notice app => whether the gate is enforced for it at all.
     mapping(address => bool) public enforced;
+    /// @notice app => how to resolve its anchor (default: Direct).
+    mapping(address => AnchorKind) public anchorKind;
+    /// @notice app => the DataRegistry commitmentId (only for
+    /// DataRegistryCommitment kind).
+    mapping(address => bytes32) public anchorRef;
+    /// @notice The DataRegistry consulted for DataRegistryCommitment anchors
+    /// (zero = that route is unusable).
+    IDataRegistryLike public dataRegistry;
 
     address public owner;
 
     event EnforcementSet(address indexed app, bool enforced, uint256 maxAge);
+    event AnchorSourceSet(address indexed app, AnchorKind kind, bytes32 anchorRef);
+    event DataRegistrySet(address indexed registry);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 
     error NotOwner();
@@ -76,31 +144,86 @@ contract BlobGate {
         emit EnforcementSet(app, on, maxAge);
     }
 
+    /// @notice Point an app at a DataRegistry commitment (or back to Direct).
+    function setAnchorSource(address app, AnchorKind kind, bytes32 ref_) external onlyOwner {
+        anchorKind[app] = kind;
+        anchorRef[app] = ref_;
+        emit AnchorSourceSet(app, kind, ref_);
+    }
+
+    function setDataRegistry(IDataRegistryLike registry) external onlyOwner {
+        dataRegistry = registry;
+        emit DataRegistrySet(address(registry));
+    }
+
     function transferOwnership(address newOwner) external onlyOwner {
         emit OwnershipTransferred(owner, newOwner);
         owner = newOwner;
     }
 
+    /// @notice Resolve an app's anchor through its configured source. Never
+    /// reverts: a missing/unusable/unavailable anchor comes back as `ok=false`
+    /// (or `live=false`) so callers can report a reason instead of guessing.
+    function resolveAnchor(address app) public view returns (AnchorView memory view_) {
+        if (anchorKind[app] == AnchorKind.DataRegistryCommitment) {
+            IDataRegistryLike registry = dataRegistry;
+            if (address(registry) == address(0)) return view_;
+            bytes32 commitmentId = anchorRef[app];
+            (
+                ,
+                bytes32 commitment,
+                bytes32 vh,
+                ,
+                ,
+                uint64 availableUntil,
+                ,
+                bool exists
+            ) = registry.recordOf(commitmentId);
+            if (!exists) return view_;
+            view_.ok = true;
+            // the content root for a blob-anchored record IS the versioned hash;
+            // proof-bound records carry their own commitment, which only the
+            // registry can bind, so use `commitment` there.
+            view_.root = vh == commitment ? vh : commitment;
+            // The registry's isAvailable is the hard stop at the FULL horizon
+            // (the gate's maxAge is the earlier, consumer-side warning line).
+            bool available = registry.isAvailable(commitmentId);
+            bool withinHorizon = availableUntil == 0 || block.number <= uint256(availableUntil);
+            view_.live = available && withinHorizon;
+            return view_;
+        }
+        IBlobAnchorSource src = IBlobAnchorSource(app);
+        view_.root = src.blobAnchor();
+        view_.hashes = src.blobHashes();
+        view_.locations = src.blobLocations();
+        view_.ok = true;
+    }
+
     /// @notice Liveness of an app's blob anchor at the current block.
     /// @return live        true when the anchor exists, has blobs, and its OLDEST
     ///                     blob location is within the app's staleness bound
+    ///                     (for a DataRegistry commitment: the registry says the
+    ///                     commitment is available and inside its horizon)
     /// @return oldestAge   blocks since the oldest blob was last (re)posted
-    /// @return blobCount   number of blobs in the anchor
+    ///                     (0 for a DataRegistry commitment, which reports none)
+    /// @return blobCount   number of blobs in the anchor (0 for a registry
+    ///                     commitment)
     function liveness(address app)
         public
         view
         returns (bool live, uint256 oldestAge, uint256 blobCount)
     {
-        IBlobAnchorSource src = IBlobAnchorSource(app);
-        bytes32 root = src.blobAnchor();
-        if (root == bytes32(0)) return (false, type(uint256).max, 0);
-        uint256[] memory locations = src.blobLocations();
-        blobCount = locations.length;
+        AnchorView memory view_ = resolveAnchor(app);
+        if (!view_.ok || view_.root == bytes32(0)) return (false, type(uint256).max, 0);
+        if (anchorKind[app] == AnchorKind.DataRegistryCommitment) {
+            return (view_.live, 0, 0);
+        }
+        blobCount = view_.locations.length;
         if (blobCount == 0) return (false, type(uint256).max, 0);
         uint256 maxAge = maxAgeOf[app] == 0 ? DEFAULT_MAX_AGE : maxAgeOf[app];
         uint256 oldest = type(uint256).max;
         for (uint256 i = 0; i < blobCount; i++) {
-            if (locations[i] < oldest) oldest = locations[i];
+            if (view_.locations[i] < oldest) oldest = view_.locations[i];
         }
         // via_ir-safe: block.number is read once here
         oldestAge = block.number > oldest ? block.number - oldest : 0;
@@ -111,18 +234,21 @@ contract BlobGate {
     /// A consumer contract calls this at the top of a state-changing function.
     function requireLive(address app) external view {
         if (!enforced[app]) return; // not gated: no-op
-        (bool live, uint256 oldestAge, uint256 blobCount) = liveness(app);
-        if (blobCount == 0) revert NoAnchor(app);
+        AnchorView memory view_ = resolveAnchor(app);
+        if (!view_.ok || view_.root == bytes32(0)) revert NoAnchor(app);
         uint256 maxAge = maxAgeOf[app] == 0 ? DEFAULT_MAX_AGE : maxAgeOf[app];
-        if (!live) {
-            IBlobAnchorSource src = IBlobAnchorSource(app);
-            uint256[] memory locations = src.blobLocations();
-            uint256 oldest = type(uint256).max;
-            for (uint256 i = 0; i < locations.length; i++) {
-                if (locations[i] < oldest) oldest = locations[i];
-            }
-            revert StaleAnchor(app, oldest, oldestAge > maxAge ? maxAge : maxAge);
+        if (anchorKind[app] == AnchorKind.DataRegistryCommitment) {
+            if (!view_.live) revert StaleAnchor(app, 0, maxAge);
+            return;
         }
+        uint256 count = view_.locations.length;
+        if (count == 0) revert NoAnchor(app);
+        uint256 oldest = type(uint256).max;
+        for (uint256 i = 0; i < count; i++) {
+            if (view_.locations[i] < oldest) oldest = view_.locations[i];
+        }
+        uint256 age = block.number > oldest ? block.number - oldest : 0;
+        if (age > maxAge) revert StaleAnchor(app, oldest, maxAge);
     }
 
     /// @notice Content + liveness in one call: the supplied frontend payload must
@@ -131,15 +257,18 @@ contract BlobGate {
     /// @param app     the app's anchor-source contract
     /// @param payload the frontend bytes (e.g. the canonical anchored manifest)
     function requireLivePayload(address app, bytes calldata payload) external view returns (bytes32 root) {
-        IBlobAnchorSource src = IBlobAnchorSource(app);
-        root = src.blobAnchor();
-        if (root == bytes32(0)) revert NoAnchor(app);
+        AnchorView memory view_ = resolveAnchor(app);
+        if (!view_.ok || view_.root == bytes32(0)) revert NoAnchor(app);
+        root = view_.root;
         bytes32 actual = sha256(payload);
         if (actual != root) revert PayloadMismatch(root, actual);
         if (enforced[app]) {
             (bool live,, uint256 blobCount) = liveness(app);
-            if (blobCount == 0) revert NoAnchor(app);
-            if (!live) revert StaleAnchor(app, 0, maxAgeOf[app] == 0 ? DEFAULT_MAX_AGE : maxAgeOf[app]);
+            if (anchorKind[app] == AnchorKind.Direct && blobCount == 0) revert NoAnchor(app);
+            if (!live) {
+                uint256 maxAge = maxAgeOf[app] == 0 ? DEFAULT_MAX_AGE : maxAgeOf[app];
+                revert StaleAnchor(app, 0, maxAge);
+            }
         }
     }
 

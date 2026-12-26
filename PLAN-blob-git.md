@@ -19,7 +19,11 @@ This document covers three consumers of the same on-blob system:
 The primitive already exists twice, once per side:
 
 - **Contract** (`contracts/src/BlobGate.sol`): `liveness(app)` returns
-  `(live, oldestAge, blobCount)`; `requireLive(app)` reverts unless live when
+  `(live, oldestAge, blobCount)`; the anchor is resolved through a pluggable
+  source (`AnchorKind.Direct` = a PrawnaGateway-shaped anchor;
+  `AnchorKind.DataRegistryCommitment` = a `mythdao/blobs` DataRegistry
+  commitment id, where the registry's `isAvailable` is the hard stop at the
+  full horizon and the gate's `maxAge` is the earlier warning line); `requireLive(app)` reverts unless live when
   `enforced[app]`; `requireLivePayload(app, payload)` additionally requires
   `sha256(payload) == app.blobAnchor()` so a call is bound to the *content* of
   the frontend the app intends to be used with. Staleness is measured from the

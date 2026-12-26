@@ -52,6 +52,10 @@ export async function checkBlobGate(eth, gate, app, opts = {}) {
 
   // the anchor + locations give a precise reason, and let a caller apply a
   // stricter maxAge than the contract's
+  // Best-effort diagnostics: an app anchored directly (a PrawnaGateway-shaped
+  // source) also exposes its root + per-blob locations. A DataRegistry-commitment
+  // app has neither, so a failed read is not an error — the gate's `liveness()`
+  // answer below is authoritative for both kinds.
   let anchor = null;
   let locations = [];
   try {
@@ -60,7 +64,7 @@ export async function checkBlobGate(eth, gate, app, opts = {}) {
     const locRes = await call(app, SELECTOR.blobLocations);
     locations = decodeUintArray(locRes);
   } catch {
-    // an older gateway without blobLocations(): fall back to the gate's answer
+    // not a direct anchor source (e.g. a DataRegistry commitment app)
   }
 
   const [liveWord, oldestAgeWord, blobCountWord] = decodeTuple3(
@@ -69,29 +73,38 @@ export async function checkBlobGate(eth, gate, app, opts = {}) {
   const oldestAgeBlocks = Number(oldestAgeWord);
   const blobCount = Number(blobCountWord);
   let live = liveWord !== 0n;
+  const hasAnchor = anchor !== null && !/^0x0+$/.test(anchor);
 
-  if (anchor && /^0x0+$/.test(anchor)) {
-    return { live: false, oldestAgeBlocks, blobCount, anchor: null, reason: "no blob anchor set for this app" };
-  }
-  if (blobCount === 0) {
-    return { live: false, oldestAgeBlocks, blobCount, anchor, reason: "anchor has no blobs" };
-  }
+  // a client-side staleness bound can only tighten the gate's answer
   if (opts.maxAge !== undefined && locations.length > 0) {
     const head = await currentBlockNumber(eth);
     const oldest = Math.min(...locations);
     const age = head > oldest ? head - oldest : 0;
-    live = age <= opts.maxAge;
+    live = live && age <= opts.maxAge;
+  }
+
+  let reason;
+  if (live) {
+    reason = anchor
+      ? `anchor live (oldest blob ${oldestAgeBlocks} blocks old, ${blobCount} blob(s))`
+      : "anchor live (registry-backed commitment; the registry owns the horizon)";
+  } else if (anchor !== null && !hasAnchor) {
+    reason = "no blob anchor set for this app";
+  } else if (blobCount === 0 && anchor === null) {
+    reason = "app has no live anchor (registry commitment unavailable or not found)";
+  } else if (blobCount === 0) {
+    reason = "anchor has no blobs";
+  } else {
+    reason =
+      `frontend anchor is stale: oldest blob is ${oldestAgeBlocks} blocks old (max ` +
+      `${opts.maxAge ?? DEFAULT_MAX_AGE_BLOCKS}) — the app's blobs need re-posting (@prawna/repost)`;
   }
   return {
     live,
     oldestAgeBlocks,
     blobCount,
-    anchor: anchor && !/^0x0+$/.test(anchor) ? anchor : null,
-    reason: live
-      ? `anchor live (oldest blob ${oldestAgeBlocks} blocks old, ${blobCount} blob(s))`
-      : `frontend anchor is stale: oldest blob is ${oldestAgeBlocks} blocks old (max ${
-          opts.maxAge ?? DEFAULT_MAX_AGE_BLOCKS
-        }) — the app's blobs need re-posting (@prawna/repost)`,
+    anchor: hasAnchor ? anchor : null,
+    reason,
   };
 }
 

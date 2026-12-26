@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {BlobGate} from "../src/BlobGate.sol";
+import {BlobGate, AnchorKind, AnchorView, IDataRegistryLike} from "../src/BlobGate.sol";
 
 interface Vm {
     function prank(address) external;
@@ -167,5 +167,148 @@ contract BlobGateTest {
         gate.setEnforcement(address(anchor), true, 0);
         vm.expectRevert();
         gate.requireLivePayload(address(anchor), payload);
+    }
+}
+
+/// A minimal stand-in for the mythdao/blobs DataRegistry: just the read surface
+/// BlobGate uses (isAvailable + recordOf).
+contract FakeRegistry {
+    struct Rec {
+        bytes32 schemeId;
+        bytes32 commitment;
+        bytes32 blobVersionedHash;
+        address publisher;
+        uint64 publishedAt;
+        uint64 availableUntil;
+        string archiveURI;
+        bool exists;
+    }
+
+    mapping(bytes32 => Rec) internal _recs;
+    mapping(bytes32 => bool) internal _avail;
+
+    function publish(bytes32 id, bytes32 commitment, bytes32 vh, uint64 until, bool available) external {
+        _recs[id] = Rec({
+            schemeId: bytes32(uint256(1)),
+            commitment: commitment,
+            blobVersionedHash: vh,
+            publisher: msg.sender,
+            publishedAt: uint64(block.number),
+            availableUntil: until,
+            archiveURI: "",
+            exists: true
+        });
+        _avail[id] = available;
+    }
+
+    function isAvailable(bytes32 id) external view returns (bool) {
+        return _avail[id];
+    }
+
+    function recordOf(bytes32 id)
+        external
+        view
+        returns (
+            bytes32,
+            bytes32,
+            bytes32,
+            address,
+            uint64,
+            uint64,
+            string memory,
+            bool
+        )
+    {
+        Rec storage r = _recs[id];
+        return (
+            r.schemeId,
+            r.commitment,
+            r.blobVersionedHash,
+            r.publisher,
+            r.publishedAt,
+            r.availableUntil,
+            r.archiveURI,
+            r.exists
+        );
+    }
+}
+
+contract BlobGateRegistryTest {
+    Vm constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+
+    BlobGate gate;
+    FakeRegistry registry;
+    bytes32 constant COMMITMENT = keccak256("blob-versioned-hash");
+    bytes32 constant COMMITMENT_ID = keccak256("commitment-id");
+
+    function setUp() public {
+        gate = new BlobGate();
+        registry = new FakeRegistry();
+        gate.setDataRegistry(IDataRegistryLike(address(registry)));
+        vm.roll(1000);
+    }
+
+    function _pointAtRegistry(address app, uint64 until, bool available) internal {
+        registry.publish(COMMITMENT_ID, COMMITMENT, COMMITMENT, until, available);
+        gate.setAnchorSource(app, AnchorKind.DataRegistryCommitment, COMMITMENT_ID);
+    }
+
+    function test_registry_anchorIsLiveWhileAvailable() public {
+        _pointAtRegistry(address(0xA11CE), 5000, true);
+        (bool live, uint256 age, uint256 count) = gate.liveness(address(0xA11CE));
+        assert(live);
+        assert(age == 0);
+        assert(count == 0);
+    }
+
+    function test_registry_anchorIsNotLiveWhenRegistrySaysUnavailable() public {
+        _pointAtRegistry(address(0xA11CE), 5000, false);
+        (bool live,,) = gate.liveness(address(0xA11CE));
+        assert(!live);
+    }
+
+    function test_registry_anchorIsNotLivePastHorizonEvenIfRegistrySaysAvailable() public {
+        // past availableUntil (block 1000 vs until 500) -> not live
+        _pointAtRegistry(address(0xA11CE), 500, true);
+        (bool live,,) = gate.liveness(address(0xA11CE));
+        assert(!live);
+    }
+
+    function test_registry_anchorMissingRecordIsNotLive() public {
+        gate.setAnchorSource(address(0xA11CE), AnchorKind.DataRegistryCommitment, keccak256("unknown"));
+        (bool live,, uint256 count) = gate.liveness(address(0xA11CE));
+        assert(!live);
+        assert(count == 0);
+    }
+
+    function test_registry_requireLive_revertsWhenUnavailable() public {
+        _pointAtRegistry(address(0xA11CE), 5000, false);
+        gate.setEnforcement(address(0xA11CE), true, 0);
+        vm.expectRevert();
+        gate.requireLive(address(0xA11CE));
+    }
+
+    function test_registry_requireLive_passesWhenLive() public {
+        _pointAtRegistry(address(0xA11CE), 5000, true);
+        gate.setEnforcement(address(0xA11CE), true, 0);
+        gate.requireLive(address(0xA11CE));
+    }
+
+    function test_registry_setAnchorSource_onlyOwner() public {
+        vm.prank(vm.addr(0xBAD));
+        vm.expectRevert();
+        gate.setAnchorSource(address(0xA11CE), AnchorKind.DataRegistryCommitment, COMMITMENT_ID);
+    }
+
+    function test_registry_anchorKindDefaultsToDirect() public {
+        assert(gate.anchorKind(address(0xA11CE)) == AnchorKind.Direct);
+    }
+
+    function test_registry_resolveAnchor_reportsRoot() public {
+        _pointAtRegistry(address(0xA11CE), 5000, true);
+        AnchorView memory v = gate.resolveAnchor(address(0xA11CE));
+        assert(v.ok);
+        assert(v.root == COMMITMENT);
+        assert(v.live);
     }
 }
