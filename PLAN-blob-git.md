@@ -209,7 +209,19 @@ not a rewrite.
     registry-backed anchor), i.e. returned the gate's looser answer for a bound
     the caller asked for — now it fails closed with a named error. Remaining
     defaults in prawna/repost are configuration defaults (`blockTag`,
-    `retentionSeconds`, `blobsPerTx`), not reads that decide a branch.
+    `retentionSeconds`, `blobsPerTx`), not reads that decide a branch. One
+    judgement call: `blobLiveness` defaults a missing block's `minedAt` to 0,
+    which reads as maximally stale → it reposts (conservative: costs blob gas
+    on a flaky RPC, never skips a refresh).
+    **A fifth instance, and the tell**: corelay's `admit_viewer(..., _now)`
+    ignored a caller-supplied clock (underscore-prefixed to silence the
+    unused warning) and could sign a media capability for an already-expired
+    grant; fixed (`0779714`) to honour `now` via `SessionGrant::covers` and
+    return a refusal. The **consolidated rule**:
+    *a caller-supplied bound, clock, or branch predicate must either be
+    honoured or cause a refusal — never silently dropped, defaulted, or
+    fabricated.* Five instances across the two sides, all one family; the
+    underscore-parameter tell is worth grepping for.
   - **ordering + authority**: `_requireBlobGate` is a view called before any
     state write, so a refusal leaves `batchCount` and the commit slot untouched
     (pinned by a new messaging test); `setBlobGate` is member-callable and
