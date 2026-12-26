@@ -243,6 +243,20 @@ not a rewrite.
     that finds these: a `Date.now()`/`SystemTime::now()` next to an optional
     `now`/`blockTag` on the same decision (a *second* clock, not a defaulted
     one).
+    **Eighth (corelay, twice, `b218f86`), and the deepest tell: a function can
+    take `now` and still call a clock-reading helper underneath.** `send_all`
+    read the clock for a cache-hit probe and then called `authorize_cached`,
+    which read it again (probe vs decision); `admit_viewer` took `now` for the
+    grant margin but its `authorize_cached` call still read its own clock
+    (lookup vs margin). Fixed by splitting `authorize_cached_at` /
+    `authorize_send_at` so a caller that already has `now` passes it to both
+    legs. The tell is only visible by **following the call**, not the parameter
+    list: *a function that takes an optional `now`/`blockTag` and also calls a
+    clock- or `latest`-reading helper on the same path.* Scripted over prawna
+    (every function whose body contains `Date.now()` or a `"latest"` literal,
+    annotated with whether its signature takes a clock/tag): no instances —
+    the four `takesOpt` hits are the `opts.now ??`/`opts.blockTag ??` defaults
+    themselves, which are the single read for their decision.
   - **ordering + authority**: `_requireBlobGate` is a view called before any
     state write, so a refusal leaves `batchCount` and the commit slot untouched
     (pinned by a new messaging test); `setBlobGate` is member-callable and
