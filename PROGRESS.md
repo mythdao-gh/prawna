@@ -147,6 +147,35 @@ Recommendation: option 1 (gateway = anchor + bootstrap, payload on IPFS),
 keeping the code-chunk path for the bootstrap and small chunks. Awaiting
 your call.
 
+## Blob gate + Rust port (2026-12-25)
+
+On-chain apps can now blob-gate their own transactions: refuse to operate when
+the app's frontend is no longer reconstructible from chain-committed blobs.
+
+- `contracts/src/BlobGate.sol`: `liveness(app) -> (live, oldestAge, blobCount)`,
+  `requireLive(app)` (reverts unless live when `enforced[app]`),
+  `requireLivePayload(app, payload)` (also `sha256(payload) == blobAnchor`),
+  `setEnforcement(app, on, maxAge)` (owner). Staleness = oldest
+  `blobLocations[i]` older than `maxAge` (default `DEFAULT_MAX_AGE =
+  4096*32/2` blocks, half the ~18 day retention). 13 Foundry tests.
+- `packages/loader/src/blobgate.js`: `checkBlobGate` / `assertBlobGate` /
+  `gateTransactions({ eth, gate, app, submit })` preflight via `eth_call`
+  only (no ethers at runtime), `BlobGateError.code` = stale | unanchored |
+  call-failed; exported from `@prawna/loader`. 6 node tests. e2e
+  `npm run test:blobgate` (live -> roll past maxAge -> preflight + contract
+  refuse; requireLivePayload rejects a wrong payload).
+- `crates/prawna-blob` (Rust, no_std + alloc): the on-blob primitives ported
+  from JS — `encode_blobs` / `decode_blobs` (31-byte packing),
+  `encode_blob_payload` / `split_blob_payload` (`PRAWNAB1`),
+  `manifest_root_hex`, `versioned_hash`, `anchor_liveness` (BlobGate
+  semantics), `BLOB_DA_HORIZON_BLOCKS` / `DEFAULT_MAX_AGE_BLOCKS`. 7 tests,
+  cross-language vectors pinned against the JS side (manifest root, versioned
+  hash).
+- `PLAN-blob-git.md`: Git hosting over the same system — packed repo blobs,
+  refs on-chain, push = blob check + EIP-712 signature check, `git-remote-prawna`
+  remote helper, Steel proof over ref state for public reads; plus the
+  messaging + corelay gate-adapter notes.
+
 ## Publisher: dist-dir IPFS publish + Kubo NDJSON fix (2026-12-25)
 
 - Fixed a latent bug: Kubo `/api/v0/add` returns NDJSON (`{Name, Hash, Size}`

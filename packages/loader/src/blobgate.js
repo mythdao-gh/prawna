@@ -1,0 +1,194 @@
+// @prawna/blobgate — frontend-side blob gate: refuse to submit a transaction
+// unless the app's own frontend is still reconstructible from chain-committed
+// blob data.
+//
+// The contract side (BlobGate.sol) answers two questions cheaply:
+//   liveness(app)            -> (live, oldestAge, blobCount)
+//   requireLive(app)         -> reverts unless live (for the contract to call)
+// A frontend wants the same answer as a PREFLIGHT: one `eth_call` before the
+// user's transaction, so an app whose blobs expired shows a clear message
+// instead of failing on-chain (or, worse, working while the UI is unservable
+// to everyone else).
+//
+// Also ships the client-side encoder/decoder for the blob-anchor seam, so a
+// frontend needs only an EIP-1193 provider — no ethers on the runtime path,
+// matching the loader's O-3 rule.
+
+/// keccak256 selectors (BlobGate.sol). Kept literal so this file has no deps.
+export const SELECTOR = {
+  liveness: "0x489de77c", // liveness(address)
+  requireLive: "0x4ce5a06b", // requireLive(address)
+  requireLivePayload: "0x72edcd1e", // requireLivePayload(address,bytes)
+  isEnforced: "0xd73c8cf9", // isEnforced(address)
+  setEnforcement: "0x602d99c7", // setEnforcement(address,bool,uint256)
+  blobAnchor: "0xf5d0996b", // blobAnchor()
+  blobHashes: "0x76c486b3", // blobHashes()
+  blobLocations: "0xceda4c9b", // blobLocations()
+};
+
+/// ~18 days of blob availability: 4096 epochs × 32 slots.
+export const BLOB_DA_HORIZON_BLOCKS = 4096 * 32;
+/// BlobGate.DEFAULT_MAX_AGE — half the horizon.
+export const DEFAULT_MAX_AGE_BLOCKS = BLOB_DA_HORIZON_BLOCKS / 2;
+
+const addrWord = (a) => a.toLowerCase().replace(/^0x/, "").padStart(64, "0");
+
+/**
+ * Liveness of an app's blob anchor, read through an EIP-1193 provider.
+ *
+ * @param {{ request: Function }} eth
+ * @param {string} gate BlobGate address
+ * @param {string} app the app's anchor-source contract (the gateway)
+ * @param {{ blockTag?: string, maxAge?: number }} [opts]
+ *   `maxAge` overrides the gate's on-chain staleness bound for this check
+ *   (a stricter client-side policy than the contract's is always allowed).
+ * @returns {Promise<{live: boolean, oldestAgeBlocks: number, blobCount: number,
+ *   anchor: string|null, reason: string}>}
+ */
+export async function checkBlobGate(eth, gate, app, opts = {}) {
+  const blockTag = opts.blockTag ?? "latest";
+  const call = async (to, data) =>
+    eth.request({ method: "eth_call", params: [{ to, data }, blockTag] });
+
+  // the anchor + locations give a precise reason, and let a caller apply a
+  // stricter maxAge than the contract's
+  let anchor = null;
+  let locations = [];
+  try {
+    const anchorRes = await call(app, SELECTOR.blobAnchor);
+    anchor = "0x" + anchorRes.slice(2, 66).toLowerCase();
+    const locRes = await call(app, SELECTOR.blobLocations);
+    locations = decodeUintArray(locRes);
+  } catch {
+    // an older gateway without blobLocations(): fall back to the gate's answer
+  }
+
+  const [liveWord, oldestAgeWord, blobCountWord] = decodeTuple3(
+    await call(gate, SELECTOR.liveness + addrWord(app))
+  );
+  const oldestAgeBlocks = Number(oldestAgeWord);
+  const blobCount = Number(blobCountWord);
+  let live = liveWord !== 0n;
+
+  if (anchor && /^0x0+$/.test(anchor)) {
+    return { live: false, oldestAgeBlocks, blobCount, anchor: null, reason: "no blob anchor set for this app" };
+  }
+  if (blobCount === 0) {
+    return { live: false, oldestAgeBlocks, blobCount, anchor, reason: "anchor has no blobs" };
+  }
+  if (opts.maxAge !== undefined && locations.length > 0) {
+    const head = await currentBlockNumber(eth);
+    const oldest = Math.min(...locations);
+    const age = head > oldest ? head - oldest : 0;
+    live = age <= opts.maxAge;
+  }
+  return {
+    live,
+    oldestAgeBlocks,
+    blobCount,
+    anchor: anchor && !/^0x0+$/.test(anchor) ? anchor : null,
+    reason: live
+      ? `anchor live (oldest blob ${oldestAgeBlocks} blocks old, ${blobCount} blob(s))`
+      : `frontend anchor is stale: oldest blob is ${oldestAgeBlocks} blocks old (max ${
+          opts.maxAge ?? DEFAULT_MAX_AGE_BLOCKS
+        }) — the app's blobs need re-posting (@prawna/repost)`,
+  };
+}
+
+/**
+ * Preflight: throw unless the app's frontend is live. Call this immediately
+ * before `signer.sendTransaction` (or inside the app's submit handler).
+ *
+ * @throws {BlobGateError} with `code` "stale" | "unanchored" | "call-failed"
+ */
+export async function assertBlobGate(eth, gate, app, opts = {}) {
+  let res;
+  try {
+    res = await checkBlobGate(eth, gate, app, opts);
+  } catch (err) {
+    throw new BlobGateError("call-failed", `blob gate check failed: ${err?.message ?? err}`);
+  }
+  if (!res.live) {
+    const code = res.anchor ? "stale" : "unanchored";
+    throw new BlobGateError(code, res.reason);
+  }
+  return res;
+}
+
+export class BlobGateError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "BlobGateError";
+    this.code = code;
+  }
+}
+
+/**
+ * Wrap a transaction submitter so it refuses when the frontend anchor is dead.
+ * Returns a function with the same signature as `submit`.
+ *
+ *   const safeSend = gateTransactions({ eth, gate, app, submit: (tx) => signer.sendTransaction(tx) });
+ *   await safeSend(tx);
+ */
+export function gateTransactions({ eth, gate, app, submit, opts = {}, onBlocked }) {
+  return async function gated(...args) {
+    try {
+      await assertBlobGate(eth, gate, app, opts);
+    } catch (err) {
+      if (onBlocked) onBlocked(err);
+      throw err;
+    }
+    return submit(...args);
+  };
+}
+
+/** The anchor's versioned hashes + locations, for display/diagnostics. */
+export async function readAnchor(eth, app) {
+  const call = async (data) =>
+    eth.request({ method: "eth_call", params: [{ to: app, data }, "latest"] });
+  const anchor = "0x" + (await call(SELECTOR.blobAnchor)).slice(2, 66).toLowerCase();
+  const hashes = decodeBytes32Array(await call(SELECTOR.blobHashes));
+  let locations;
+  try {
+    locations = decodeUintArray(await call(SELECTOR.blobLocations));
+  } catch {
+    locations = [];
+  }
+  return { anchor, hashes, locations };
+}
+
+async function currentBlockNumber(eth) {
+  const hex = await eth.request({ method: "eth_blockNumber", params: [] });
+  return Number(BigInt(hex));
+}
+
+function decodeUintArray(result) {
+  const raw = result.slice(2);
+  const count = parseInt(raw.slice(64, 128), 16);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const off = 128 + i * 64;
+    out.push(Number(BigInt("0x" + raw.slice(off, off + 64))));
+  }
+  return out;
+}
+
+function decodeBytes32Array(result) {
+  const raw = result.slice(2);
+  const count = parseInt(raw.slice(64, 128), 16);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const off = 128 + i * 64;
+    out.push("0x" + raw.slice(off, off + 64).toLowerCase());
+  }
+  return out;
+}
+
+function decodeTuple3(result) {
+  const raw = result.slice(2);
+  return [
+    BigInt("0x" + raw.slice(0, 64)),
+    BigInt("0x" + raw.slice(64, 128)),
+    BigInt("0x" + raw.slice(128, 192)),
+  ];
+}

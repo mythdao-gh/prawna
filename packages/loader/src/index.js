@@ -9,6 +9,7 @@ import {
 } from "./transform.js";
 
 export { contentIdentifier, analyzeModule, transformModule } from "./transform.js";
+export { checkBlobGate, assertBlobGate, gateTransactions, BlobGateError, readAnchor, SELECTOR, BLOB_DA_HORIZON_BLOCKS, DEFAULT_MAX_AGE_BLOCKS } from "./blobgate.js";
 export { load, memoryProvider, bootstrapSource, loadAnchored, loadFromBlobs, loadFromBlobsVerified, sha256Hex } from "./runtime.js";
 
 /**

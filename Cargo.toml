@@ -5,6 +5,7 @@ members = [
     "crates/prawna-roll-cli",
     "crates/prawna-min",
     "crates/prawna-min-cli",
+    "crates/prawna-blob",
 ]
 
 [workspace.package]

@@ -41,6 +41,12 @@ in which the payload is committed by a 32-byte anchor and verified at load.
   Kubo's NDJSON add response.
 - `@prawna/plugin-rolldown` / `@prawna/plugin-vite` — build integrations
   (modes: `dev`, `ipfs`, `onchain`; optional SRI/script-tag loading).
+- **blob gate** (`@prawna/loader`'s `blobgate.js` + `contracts/src/BlobGate.sol`)
+  — "is my frontend still on-chain?" as a transaction precondition. `liveness(app)`
+  / `requireLive(app)` / `requireLivePayload(app, payload)` on-chain, and
+  `checkBlobGate` / `assertBlobGate` / `gateTransactions` as a client-side
+  preflight (`eth_call` only, no ethers at runtime). Refuses to submit when the
+  app's blob anchor is stale (blobs need re-posting) or unanchored.
 - `@prawna/repost` — keep EIP-4844 blob payloads alive past the ~18-day
   prune window. Standalone compartment (only `ethers`/`kzg-wasm`): reads any
   anchor contract's blob seam, plans liveness from block timestamps, and
@@ -109,3 +115,6 @@ MIT — see [`LICENSE`](LICENSE) and [`NOTICE.md`](NOTICE.md) for attribution.
 Exception: `packages/e2e/fixtures/safe-ts/` vendors the Safe web client under
 GPL-3.0 as a scale test fixture. It is not part of any prawna distributable;
 see [`packages/e2e/fixtures/safe-ts/NOTICE.md`](packages/e2e/fixtures/safe-ts/NOTICE.md).
+- **prawna-blob (Rust)**: `crates/prawna-blob` — no_std+alloc port of the on-blob primitives
+  (encode/decode blob payloads, PRAWNAB1 framing, manifest root, versioned hash,
+  anchor liveness). Cross-language vectors pinned against the JS side.
