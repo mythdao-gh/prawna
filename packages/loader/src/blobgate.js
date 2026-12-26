@@ -274,8 +274,11 @@ export function gateTransactions({ eth, gate, app, submit, opts = {}, onBlocked 
 export async function readGatePolicy(eth, gate, app) {
   const call = async (sel) =>
     eth.request({ method: "eth_call", params: [{ to: gate, data: sel + addrWord(app) }, "latest"] });
-  const enforcedWord = await call(SELECTOR.enforced);
-  const maxAgeWord = await call(SELECTOR.maxAgeOf);
+  // both are mapping auto-getters: a single 32-byte word each. A short (or
+  // zero-length) return must be an error, not a silently-truncated number —
+  // BigInt("0x..10") on a 16-byte word would happily read as 16.
+  const enforcedWord = requireReturnData(await call(SELECTOR.enforced), 32, "enforced(address)");
+  const maxAgeWord = requireReturnData(await call(SELECTOR.maxAgeOf), 32, "maxAgeOf(address)");
   const maxAge = Number(BigInt(maxAgeWord));
   return {
     enforced: BigInt(enforcedWord) !== 0n,
@@ -287,7 +290,8 @@ export async function readGatePolicy(eth, gate, app) {
 export async function readAnchor(eth, app) {
   const call = async (data) =>
     eth.request({ method: "eth_call", params: [{ to: app, data }, "latest"] });
-  const anchor = "0x" + (await call(SELECTOR.blobAnchor)).slice(2, 66).toLowerCase();
+  const anchorRes = requireReturnData(await call(SELECTOR.blobAnchor), 32, "blobAnchor()");
+  const anchor = "0x" + anchorRes.slice(2, 66).toLowerCase();
   const hashes = decodeBytes32Array(await call(SELECTOR.blobHashes));
   let locations;
   try {
@@ -300,7 +304,13 @@ export async function readAnchor(eth, app) {
 }
 
 async function currentBlockNumber(eth) {
+  // NB: eth_blockNumber is a hex QUANTITY (minimal hex, e.g. "0x3e8"), not an
+  // ABI-encoded 32-byte word — so it may be shorter than 32 bytes by design.
+  // It must still be non-empty hex; "0x" (or anything malformed) is an error.
   const hex = await eth.request({ method: "eth_blockNumber", params: [] });
+  if (typeof hex !== "string" || !/^0x[0-9a-fA-F]+$/.test(hex)) {
+    throw new Error(`blobgate: bad eth_blockNumber result: ${JSON.stringify(hex)}`);
+  }
   return Number(BigInt(hex));
 }
 

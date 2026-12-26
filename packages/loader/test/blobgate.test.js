@@ -318,3 +318,61 @@ test("requireReturnData: rejects short and malformed returns", async () => {
   const ok = "0x" + "ab".repeat(32);
   assert.equal(requireReturnData(ok, 32, "x"), ok);
 });
+
+// Third shape in the family: a SHORT but non-empty return. requireReturnData
+// catches it on the array/tuple decoders, but two reads bypassed it. Both now
+// guard their own reads rather than relying on a neighbouring decode to throw.
+test("readGatePolicy: a 16-byte word is an error, not a silently-truncated policy", async () => {
+  const { readGatePolicy } = await import("../src/blobgate.js");
+  const short16 = "0x" + "00".repeat(15) + "10";
+  const eth = { request: async () => short16 };
+  await assert.rejects(() => readGatePolicy(eth, "0xgate", "0xapp"), /returned 16 bytes/);
+});
+
+test("readAnchor: blobAnchor() is guarded for its own reason (not by decode ordering)", async () => {
+  const { readAnchor } = await import("../src/blobgate.js");
+  const short16 = "0x" + "00".repeat(15) + "10";
+  // every read answers the same short word — blobAnchor() must fail itself
+  const eth = { request: async () => short16 };
+  await assert.rejects(() => readAnchor(eth, "0xapp"), /blobAnchor\(\) returned 16 bytes/);
+});
+
+test("readGatePolicy: a zero-length success is an error", async () => {
+  const { readGatePolicy } = await import("../src/blobgate.js");
+  const eth = { request: async () => "0x" };
+  await assert.rejects(() => readGatePolicy(eth, "0xgate", "0xapp"), /returned 0 bytes/);
+});
+
+test("checkBlobGate: malformed eth_blockNumber is an error when a client maxAge is used", async () => {
+  // the client-side maxAge path reads eth_blockNumber, a hex QUANTITY (which
+  // may legitimately be short) — but it must still be non-empty hex
+  const eth = {
+    async request({ method, params }) {
+      if (method === "eth_blockNumber") return "0x";
+      const sel = params[0].data.slice(0, 10);
+      if (sel === SELECTOR.blobAnchor) return "0x" + word("0x" + "ab".repeat(32));
+      if (sel === SELECTOR.blobLocations) return "0x" + word(32) + word(1) + word(100);
+      if (sel === SELECTOR.liveness) return "0x" + word(1) + word(100) + word(1);
+      throw new Error(`unexpected ${sel}`);
+    },
+  };
+  await assert.rejects(
+    () => checkBlobGate(eth, "0xgate", "0xapp", { maxAge: 50 }),
+    /bad eth_blockNumber/
+  );
+});
+
+test("chainProviderFromConfig: a zero-length fetch(bytes32) return is an error, not an empty chunk", async () => {
+  const { chainProviderFromConfig } = await import("../src/runtime.js");
+  const eth = { async request() { return "0x"; } };
+  const provider = chainProviderFromConfig("0xgateway", eth);
+  await assert.rejects(() => provider.fetch("mabc"), /returned 0 bytes|deployed/);
+});
+
+test("chainProviderFromConfig: a short fetch(bytes32) return is an error, not a truncated chunk", async () => {
+  const { chainProviderFromConfig } = await import("../src/runtime.js");
+  const short16 = "0x" + "00".repeat(15) + "10";
+  const eth = { async request() { return short16; } };
+  const provider = chainProviderFromConfig("0xgateway", eth);
+  await assert.rejects(() => provider.fetch("mabc"), /returned 16 bytes/);
+});

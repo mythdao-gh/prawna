@@ -157,6 +157,16 @@ not a rewrite.
     repost package needed nothing (ethers' `decodeFunctionResult` already
     throws on `"0x"`, verified). Tests cover codeless app, codeless gate, and
     short/malformed returns.
+  - **short non-empty returns** (last of the family, found by grepping every
+    raw slice): `readGatePolicy` read `BigInt(enforcedWord)`/`BigInt(maxAgeWord)`
+    straight off the `eth_call` result, so a 16-byte word silently became
+    `{enforced: true, maxAge: 16}`; `readAnchor`'s `blobAnchor()` was unguarded
+    and only escaped via `decodeBytes32Array` throwing one line later (ordering
+    accident); `currentBlockNumber` had no hex validation; and
+    `chainProviderFromConfig.fetch` decoded a `bytes` with `parseInt("",16)` →
+    `NaN` length → an empty chunk string. All four now route through
+    `requireReturnData` (or an explicit non-empty-hex check for
+    `eth_blockNumber`, which is a QUANTITY and legitimately short).
   - **ordering + authority**: `_requireBlobGate` is a view called before any
     state write, so a refusal leaves `batchCount` and the commit slot untouched
     (pinned by a new messaging test); `setBlobGate` is member-callable and

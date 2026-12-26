@@ -651,9 +651,14 @@ export function chainProviderFromConfig(gatewayAddress, eth) {
         method: "eth_call",
         params: [{ to: gatewayAddress, data }, "latest"],
       });
-      // decode a single `bytes`: [offset(32)][length(32)][data]
+      // decode a single `bytes`: [offset(32)][length(32)][data].
+      // A short or zero-length return is a codeless/wrong gateway, not an
+      // empty chunk: require the head (64 bytes) and then the declared data.
+      requireReturnData(result, 64, "fetch(bytes32)");
       const raw = result.slice(2);
       const len = parseInt(raw.slice(64, 128), 16);
+      if (!Number.isFinite(len)) throw new Error("prawna: fetch(bytes32) length is not a number");
+      requireReturnData(result, 64 + ((len + 31) & ~31) + 32, "fetch(bytes32)");
       const bytesHex = raw.slice(128, 128 + len * 2);
       const bytes = new Uint8Array(len);
       for (let i = 0; i < len; i++) bytes[i] = parseInt(bytesHex.slice(i * 2, i * 2 + 2), 16);
