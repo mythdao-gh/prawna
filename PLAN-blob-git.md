@@ -23,7 +23,12 @@ The primitive already exists twice, once per side:
   source (`AnchorKind.Direct` = a PrawnaGateway-shaped anchor;
   `AnchorKind.DataRegistryCommitment` = a `mythdao/blobs` DataRegistry
   commitment id, where the registry's `isAvailable` is the hard stop at the
-  full horizon and the gate's `maxAge` is the earlier warning line); `requireLive(app)` reverts unless live when
+  full horizon and the gate's `maxAge` is the earlier warning line);
+  `IDataRegistryLike` declares the registry's `Record` STRUCT (a struct return
+  carries a leading offset word, so a flat tuple declaration would shift every
+  field). Note `isAvailable` and `live` answer different questions past the
+  horizon: an archived record stays *available* (retrievable) while the blob
+  anchor is no longer *live*; `requireLive(app)` reverts unless live when
   `enforced[app]`; `requireLivePayload(app, payload)` additionally requires
   `sha256(payload) == app.blobAnchor()` so a call is bound to the *content* of
   the frontend the app intends to be used with. Staleness is measured from the

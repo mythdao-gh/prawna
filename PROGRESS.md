@@ -168,6 +168,17 @@ the app's frontend is no longer reconstructible from chain-committed blobs.
   (half). Confirmed with the blobvernance session, which now pins
   `BLOB_DA_HORIZON_BLOCKS == 4096*32` in all three `@mythdao/blobs` mirrors
   (they also fixed `isAvailable` returning `viaBlob = true` past the horizon).
+  **ABI gotcha (caught by blobvernance against the real contract):** `recordOf`
+  returns a STRUCT, whose ABI return begins with an offset word — declaring it
+  as a flat 8-tuple shifts every field by one word and reads garbage. The
+  earlier stand-in test passed because the fake matched the fake. `IDataRegistryLike`
+  now declares the struct; pinning is done against the REAL contract via
+  `contracts/test/vendor/blobregistry/` (their `DataRegistry` + `BlobLib` +
+  `IDataCommitment`, verbatim) in `DataRegistryIntegration.t.sol` (9 tests),
+  including a guard that a flat decode of the real record cannot produce it.
+  **Semantic split pinned:** past the horizon with an `archiveURI` the registry
+  still says `isAvailable` (retrievable) while the gate's `live` is false (the
+  blob anchor is gone) — two questions, both documented.
 - `packages/loader/src/blobgate.js`: `checkBlobGate` / `assertBlobGate` /
   `gateTransactions({ eth, gate, app, submit })` preflight via `eth_call`
   only (no ethers at runtime), `BlobGateError.code` = stale | unanchored |

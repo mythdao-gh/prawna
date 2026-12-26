@@ -171,7 +171,10 @@ contract BlobGateTest {
 }
 
 /// A minimal stand-in for the mythdao/blobs DataRegistry: just the read surface
-/// BlobGate uses (isAvailable + recordOf).
+/// BlobGate uses (isAvailable + recordOf). `recordOf` MUST return a struct, not
+/// a flat tuple — a struct's ABI return starts with an offset word, and a flat
+/// declaration silently shifts every field by one word. (Pinned against the REAL
+/// contract in DataRegistryIntegration.t.sol.)
 contract FakeRegistry {
     struct Rec {
         bytes32 schemeId;
@@ -205,31 +208,8 @@ contract FakeRegistry {
         return _avail[id];
     }
 
-    function recordOf(bytes32 id)
-        external
-        view
-        returns (
-            bytes32,
-            bytes32,
-            bytes32,
-            address,
-            uint64,
-            uint64,
-            string memory,
-            bool
-        )
-    {
-        Rec storage r = _recs[id];
-        return (
-            r.schemeId,
-            r.commitment,
-            r.blobVersionedHash,
-            r.publisher,
-            r.publishedAt,
-            r.availableUntil,
-            r.archiveURI,
-            r.exists
-        );
+    function recordOf(bytes32 id) external view returns (Rec memory) {
+        return _recs[id];
     }
 }
 

@@ -56,21 +56,26 @@ interface IBlobAnchorSource {
 
 /// @notice Read surface of the `mythdao/blobs` DataRegistry (resolved by name so
 /// BlobGate carries no import on that package).
+///
+/// NOTE: `recordOf` returns a STRUCT, so its ABI return starts with an offset
+/// word — declaring it as a flat tuple would shift every field by one word.
+/// The struct must be declared here, in the same field order as the registry's
+/// `Record` (pinned by tests against the real contract in
+/// contracts/test/DataRegistryIntegration.t.sol).
 interface IDataRegistryLike {
+    struct Record {
+        bytes32 schemeId;
+        bytes32 commitment;
+        bytes32 blobVersionedHash;
+        address publisher;
+        uint64 publishedAt;
+        uint64 availableUntil;
+        string archiveURI;
+        bool exists;
+    }
+
     function isAvailable(bytes32 commitmentId) external view returns (bool);
-    function recordOf(bytes32 commitmentId)
-        external
-        view
-        returns (
-            bytes32 schemeId,
-            bytes32 commitment,
-            bytes32 blobVersionedHash,
-            address publisher,
-            uint64 publishedAt,
-            uint64 availableUntil,
-            string memory archiveURI,
-            bool exists
-        );
+    function recordOf(bytes32 commitmentId) external view returns (Record memory);
 }
 
 /// @notice How an app addresses its anchor.
@@ -169,26 +174,22 @@ contract BlobGate {
             IDataRegistryLike registry = dataRegistry;
             if (address(registry) == address(0)) return view_;
             bytes32 commitmentId = anchorRef[app];
-            (
-                ,
-                bytes32 commitment,
-                bytes32 vh,
-                ,
-                ,
-                uint64 availableUntil,
-                ,
-                bool exists
-            ) = registry.recordOf(commitmentId);
-            if (!exists) return view_;
+            IDataRegistryLike.Record memory r = registry.recordOf(commitmentId);
+            if (!r.exists) return view_;
             view_.ok = true;
             // the content root for a blob-anchored record IS the versioned hash;
             // proof-bound records carry their own commitment, which only the
             // registry can bind, so use `commitment` there.
-            view_.root = vh == commitment ? vh : commitment;
+            view_.root = r.blobVersionedHash == r.commitment ? r.blobVersionedHash : r.commitment;
             // The registry's isAvailable is the hard stop at the FULL horizon
             // (the gate's maxAge is the earlier, consumer-side warning line).
+            // Note: past the horizon a record with an archiveURI is still
+            // *available* (retrievable) while the blob anchor is NOT *live* —
+            // the gate's `live` answers the narrower "are the blobs still here"
+            // question, so the horizon guard is applied independently of
+            // isAvailable.
             bool available = registry.isAvailable(commitmentId);
-            bool withinHorizon = availableUntil == 0 || block.number <= uint256(availableUntil);
+            bool withinHorizon = r.availableUntil == 0 || block.number <= uint256(r.availableUntil);
             view_.live = available && withinHorizon;
             return view_;
         }
