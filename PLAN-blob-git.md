@@ -257,6 +257,22 @@ not a rewrite.
     annotated with whether its signature takes a clock/tag): no instances —
     the four `takesOpt` hits are the `opts.now ??`/`opts.blockTag ??` defaults
     themselves, which are the single read for their decision.
+    **One documented exception to "one decision, one clock"** (corelay,
+    `334e172`): a *negative* cache may measure its TTL on the host monotonic
+    clock while grants use the caller's `now`. `GateCache::denied` uses
+    `Instant::elapsed()` for the 15s `NEGATIVE_TTL`, so a caller pinning `now`
+    cannot expire a cached denial — which passes the conservative-direction
+    test (a still-cached denial can only refuse, never admit) and the TTL is
+    real elapsed time, which is what bounds a denial-of-service hold. If a
+    negative cache is ever added on the JS side, copy that split: *denials on
+    the monotonic clock, grants on the caller's clock*. prawna has no
+    gate-decision cache today (`beaconBlobSource`'s per-slot Map is a content
+    cache, not a decision cache; the repost CLI sets ethers `cacheTimeout: -1`,
+    i.e. it deliberately keeps no read cache at all).
+    **Scripting note**: the audit must strip comments before matching — a
+    comment that *explains* a fixed bug ("authorize_cached would read
+    SystemTime::now() separately") matches as the bug. Re-run over prawna with
+    comments stripped: same clean result.
   - **ordering + authority**: `_requireBlobGate` is a view called before any
     state write, so a refusal leaves `batchCount` and the commit slot untouched
     (pinned by a new messaging test); `setBlobGate` is member-callable and
