@@ -232,6 +232,17 @@ not a rewrite.
     shape is the same as a dropped clock: a caller-supplied bound used in one
     place and ignored in another. Remaining hardcoded `latest` are in functions
     that take no `blockTag` option (so nothing is ignored).
+    **A seventh instance, and the compact form: *one decision, one clock*.**
+    corelay's `verify_admission` read `SystemTime::now()` while `admit_viewer`
+    took `now`, so issuance and verification could disagree about "now" (fixed
+    `63ad559` by splitting `verify_admission_at(..., now)`). Mirror in prawna's
+    repost CLI: `blobLiveness` computed staleness with its own `Date.now()`
+    and the display loop called `Date.now()` again for "expires in" — two
+    clocks for one decision, so the STALE flag and the countdown could
+    disagree. Fixed by computing `now` once and passing it to both. The grep
+    that finds these: a `Date.now()`/`SystemTime::now()` next to an optional
+    `now`/`blockTag` on the same decision (a *second* clock, not a defaulted
+    one).
   - **ordering + authority**: `_requireBlobGate` is a view called before any
     state write, so a refusal leaves `batchCount` and the commit slot untouched
     (pinned by a new messaging test); `setBlobGate` is member-callable and

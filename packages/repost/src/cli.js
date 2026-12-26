@@ -51,9 +51,13 @@ const eth = { request: (q) => provider.send(q.method, q.params) };
 const blobSource = args.beacon ? beaconBlobSource({ beacon: args.beacon, rpc: provider }) : rpcBlobSource(provider);
 
 const anchor = await readAnchor({ eth, gateway: args.gateway });
-const liveness = await blobLiveness(anchor, { provider });
+// one decision, one clock: pass an explicit `now` to blobLiveness and use the
+// same instant for the countdown, so the printed "expires in" and the STALE
+// flag can never disagree about what time it is.
+const now = Math.floor(Date.now() / 1000);
+const liveness = await blobLiveness(anchor, { provider, now });
 for (const b of liveness) {
-  const left = b.expiresAt - Math.floor(Date.now() / 1000);
+  const left = b.expiresAt - now;
   console.log(
     `blob ${b.index} ${b.hash.slice(0, 12)}... block ${b.locationBlock} ` +
       `expires in ${(left / 86400).toFixed(1)}d${b.stale ? " STALE" : ""}`
