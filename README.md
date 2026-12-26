@@ -35,7 +35,10 @@ in which the payload is committed by a 32-byte anchor and verified at load.
 - `@prawna/publisher` — chunk publishing: piece splitting, anchored manifests,
   gas/`$` reporting, a store-agnostic transport (IPFS/Kubo included), and
   EIP-4844 blob payloads (`publishBlobPayload`, encode/decode helpers,
-  Anvil/beacon blob sources).
+  Anvil/beacon blob sources). `publishDistToIpfs({ dir, api })` publishes an
+  arbitrary static directory (a whole dist tree) byte-exactly — the right
+  tool for a multi-page site or signed artifacts. `parseKuboAddOutput` parses
+  Kubo's NDJSON add response.
 - `@prawna/plugin-rolldown` / `@prawna/plugin-vite` — build integrations
   (modes: `dev`, `ipfs`, `onchain`; optional SRI/script-tag loading).
 - `@prawna/repost` — keep EIP-4844 blob payloads alive past the ~18-day

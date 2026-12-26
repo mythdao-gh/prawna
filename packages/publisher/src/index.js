@@ -7,6 +7,8 @@
 // fee, with a warning when the live fee deviates.
 
 import { ethers } from "ethers";
+import { readFile, readdir } from "node:fs/promises";
+import path from "node:path";
 
 /// ETH/USD snapshot, frozen 2026-12-01 (Coinbase spot). See PROGRESS.md.
 export const ETH_USD = 1661.425;
@@ -251,12 +253,110 @@ export function kuboUploader({ api = "http://127.0.0.1:5001/api/v0", gateway = "
       body: form,
     });
     if (!res.ok) throw new Error(`kubo add failed (${res.status}): ${await res.text()}`);
-    const cid = (await res.text()).trim();
-    rootCid = cid; // with wrap-with-directory, each add returns the dir CID
-    return `${gateway}/${cid}/${path}`;
+    // Kubo /add returns NDJSON (one JSON object per added file, the wrapped
+    // directory last) — NOT a bare CID. Parse the last line's Hash.
+    const entry = parseKuboAddOutput(await res.text());
+    rootCid = entry.Hash;
+    return `${gateway}/${entry.Hash}/${path}`;
   };
   upload.rootCid = () => rootCid;
   return upload;
+}
+
+/**
+ * Parse Kubo `/api/v0/add` output: NDJSON objects `{Name, Hash, Size}`. The
+ * last entry is the root (the wrapped directory when wrap-with-directory is
+ * set, or the file itself). Throws on anything that is not a Hash-bearing line
+ * so a proxy error page is never mistaken for a CID.
+ */
+export function parseKuboAddOutput(text) {
+  let last = null;
+  for (const line of text.split("\n")) {
+    const s = line.trim();
+    if (!s) continue;
+    let obj;
+    try {
+      obj = JSON.parse(s);
+    } catch {
+      throw new Error(`kubo add: unexpected output (not NDJSON): ${s.slice(0, 80)}`);
+    }
+    if (obj && typeof obj.Hash === "string") last = obj;
+  }
+  if (!last) throw new Error("kubo add: no Hash in response");
+  return last;
+}
+
+/**
+ * Publish an arbitrary static directory (a whole dist tree, including files
+ * that must stay byte-exact such as signed zips) to IPFS. Unlike the loader
+ * chunk path this performs NO rewriting: every file is added as-is, so a zip
+ * re-fetched from the returned CID is bit-identical.
+ *
+ * Two transports:
+ *   - cli  (default when `api` is not set): `ipfs add -r -Q --cid-version=1`
+ *          on the directory — requires the Kubo CLI on PATH.
+ *   - http: one multipart POST to `/api/v0/add?recursive=true&wrap-with-directory=true`
+ *          with each file named `<root>/<relpath>`; the last NDJSON line is
+ *          the root directory CID.
+ *
+ * @param {object} args
+ * @param {string} args.dir directory to publish (e.g. "dist/floret")
+ * @param {'cli'|'http'} [args.transport] default: "http" if `api` is set
+ * @param {string} [args.api] Kubo HTTP API base
+ * @param {string} [args.gateway] gateway URL prefix for the returned url
+ * @param {boolean} [args.pin] pin the added tree (default true)
+ * @returns {Promise<{cid: string, url: string, files: string[]}>}
+ */
+export async function publishDistToIpfs(opts = {}) {
+  const {
+    dir,
+    gateway = "https://ipfs.io/ipfs",
+    pin = true,
+  } = opts;
+  const api = opts.api ?? "http://127.0.0.1:5001/api/v0";
+  // default transport: http when an explicit api endpoint is given, else cli
+  const transportKind = opts.transport ?? (opts.api ? "http" : "cli");
+  if (transportKind === "cli") {
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const run = promisify(execFile);
+    const args = ["add", "-r", "-Q", "--cid-version=1", `--pin=${pin}`, dir];
+    const { stdout } = await run("ipfs", args, { maxBuffer: 16 * 1024 * 1024 });
+    const cid = stdout.trim().split("\n").pop().trim();
+    if (!cid) throw new Error("publishDistToIpfs: ipfs add produced no CID");
+    return { cid, url: `${gateway}/${cid}`, files: await listDir(dir) };
+  }
+  // http transport: one multipart request for the whole tree
+  const files = await listDir(dir);
+  const rootName = path.basename(path.resolve(dir));
+  const form = new FormData();
+  for (const rel of files) {
+    const bytes = await readFile(path.join(dir, rel));
+    form.append("file", new Blob([bytes]), `${rootName}/${rel}`);
+  }
+  const res = await fetch(
+    `${api}/add?recursive=true&wrap-with-directory=true&cid-version=1&pin=${pin}`,
+    { method: "POST", body: form }
+  );
+  if (!res.ok) throw new Error(`publishDistToIpfs: kubo add failed (${res.status}): ${await res.text()}`);
+  const entry = parseKuboAddOutput(await res.text());
+  return { cid: entry.Hash, url: `${gateway}/${entry.Hash}`, files };
+}
+
+/** Relative paths of every file under a directory (sorted, byte-exact copy). */
+async function listDir(dir) {
+  const out = [];
+  async function walk(current, prefix) {
+    const entries = await readdir(current, { withFileTypes: true });
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) await walk(path.join(current, entry.name), rel);
+      else out.push(rel);
+    }
+  }
+  await walk(dir, "");
+  return out;
 }
 
 // ---------------------------------------------------------------------------

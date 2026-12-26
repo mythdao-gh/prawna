@@ -147,6 +147,19 @@ Recommendation: option 1 (gateway = anchor + bootstrap, payload on IPFS),
 keeping the code-chunk path for the bootstrap and small chunks. Awaiting
 your call.
 
+## Publisher: dist-dir IPFS publish + Kubo NDJSON fix (2026-12-25)
+
+- Fixed a latent bug: Kubo `/api/v0/add` returns NDJSON (`{Name, Hash, Size}`
+  lines), not a bare CID, so `kuboUploader`'s `.trim()` was treating a JSON
+  line as a CID. Added `parseKuboAddOutput` and made `kuboUploader` use it.
+- Added `publishDistToIpfs({ dir, transport, api, gateway })` — publish an
+  arbitrary static dist directory (e.g. `dist/floret`) to IPFS with NO
+  rewriting, so byte-exact artifacts (signed extension zips) survive:
+  `cli` transport runs `ipfs add -r -Q --cid-version=1`, `http` transport
+  POSTs the whole tree in one multipart request. Returns `{ cid, url, files }`.
+  Tested in packages/publisher/test (fetch stubbed; a 0x50 0x4b 0x00 0xff
+  "zip" round-trips byte-identical).
+
 ## O-7: self-reposting blobs (2026-12-25)
 
 Blobs are pruned after ~18 days (4096 epochs), so an anchored payload has to
