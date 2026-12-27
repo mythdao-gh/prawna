@@ -360,6 +360,33 @@ and the full browser suite passes at scale.
 - **D-5 Cost basis**: snapshot the ETH/USD price once at project start and
   record it in-repo; price gas at the pinned block's base fee; warn when the
   live fee deviates. Base fees are hard for an adversary to jack up.
+- **D-6 Governance / beacon migration** (from `eth/PLAN-governance.md`, review
+  2026-12-27): the plan moves every contract to a beacon proxy around a
+  permissionless core, with a permissioned or permissionless beacon. prawna's
+  disposition:
+  - **`PrawnaGateway` keeps its address** — it is the CREATE2 deployer of every
+    published piece and `pieceAddressOf` uses `address(this)`, so a new address
+    would orphan all published content. It migrates in place: the `BeaconResolver`
+    shim is a **new implementation installed in the existing ERC-1967 slot via
+    the current UUPS `upgradeTo`** (the old logic's `onlyOwner` gates the
+    transition), then the beacon owns upgrades and the old slot is cleared —
+    never two upgrade authorities. The core must **bump `version` on beacon
+    upgrade**, because the loader watches it to detect a mid-session upgrade.
+  - **`BlobGate` is a fresh deployment + re-point** — it is plain with no proxy
+    slot, so its address cannot be preserved. Its address is load-bearing
+    (`GroupRegistry.gateOf` per group, corelay's adapter, the frozen cross-repo
+    selectors), so the re-point is a per-repo migration item.
+  - **`BlobGit` → `PermissionlessBeacon` or plain, never `OwnedBeacon`** — its
+    per-repo owner is an authorisation domain, not governance; a beacon owner
+    could swap the contract that decides who may push.
+  - **`BlobGitVerifier` stays plain** — stateless, per-chain immutables
+    (`steel`/`receipts`/`imageId`); beaconing it only moves them to storage.
+  - **`BlobKzg`, `ChunkLib` are libraries**; the gateway's `create2` pieces are
+    data contracts — both stay as they are.
+  - prawna takes **no external dependencies** by design (no OZ). Adopting the
+    shared `eth/utils/governance` package (beacons, governance-owner adapter,
+    `AuthCore` in place of the inlined `SigCheck`) would be its first import
+    and is a deliberate decision, flagged for review.
 
 ## Changelog
 
