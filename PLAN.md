@@ -360,30 +360,37 @@ and the full browser suite passes at scale.
 - **D-5 Cost basis**: snapshot the ETH/USD price once at project start and
   record it in-repo; price gas at the pinned block's base fee; warn when the
   live fee deviates. Base fees are hard for an adversary to jack up.
-- **D-6 Governance / beacon migration** (from `eth/PLAN-governance.md`, review
-  2026-12-27): the plan moves every contract to a beacon proxy around a
-  permissionless core, with a permissioned or permissionless beacon. prawna's
-  disposition:
+- **D-6 Governance / beacon migration** (from `eth/PLAN-governance.md`; review
+  2026-12-27, revised for the MultiBeacon design `2794f47` / `797a3cc`): cores
+  are only for contracts that *can have governance*; one `MultiBeacon` holds a
+  set of contracts (`bytes32 id → implementation`) and a pluggable governance
+  structure gates `setImplementation` (NullStructure = frozen/“permissionless”).
+  prawna's disposition:
   - **`PrawnaGateway` keeps its address** — it is the CREATE2 deployer of every
     published piece and `pieceAddressOf` uses `address(this)`, so a new address
-    would orphan all published content. It migrates in place: the `BeaconResolver`
-    shim is a **new implementation installed in the existing ERC-1967 slot via
-    the current UUPS `upgradeTo`** (the old logic's `onlyOwner` gates the
-    transition), then the beacon owns upgrades and the old slot is cleared —
-    never two upgrade authorities. The core should still **bump `version` on
-    beacon upgrade** (cheap, and it is the natural signal) — but note the
-    correction below: **no client reads `version` today**.
-  - **`BlobGate` is a fresh deployment + re-point** — it is plain with no proxy
-    slot, so its address cannot be preserved. Its address is load-bearing
-    (`GroupRegistry.gateOf` per group, corelay's adapter, the frozen cross-repo
-    selectors), so the re-point is a per-repo migration item.
-  - **`BlobGit` → `PermissionlessBeacon` or plain, never `OwnedBeacon`** — its
-    per-repo owner is an authorisation domain, not governance; a beacon owner
-    could swap the contract that decides who may push.
-  - **`BlobGitVerifier` stays plain** — stateless, per-chain immutables
-    (`steel`/`receipts`/`imageId`); beaconing it only moves them to storage.
-  - **`BlobKzg`, `ChunkLib` are libraries**; the gateway's `create2` pieces are
-    data contracts — both stay as they are.
+    would orphan all published content. It migrates in place: the
+    `BeaconResolver` shim is a **new implementation installed in the existing
+    ERC-1967 slot via the current UUPS `upgradeTo`** (the old logic's `onlyOwner`
+    gates the transition), then the old slot is cleared (never two upgrade
+    authorities) and the resolver reads the MultiBeacon + the proxy's **id**
+    (`prawna.Gateway`) → `beacon.implementation(id)`. **The id lives in a
+    storage slot set at migration**, not an `immutable` in the shared
+    implementation (PrawnaProxy is one implementation for all instances).
+  - **One id: `prawna.Gateway`.** No per-id override needed on our side.
+  - **`BlobGate` is a fresh deployment + re-point, on a separate beacon/id** —
+    plain with no proxy slot, so its address cannot be preserved; and it must
+    *not* share the gateway's governance decision (one batch swapping both
+    cores would take both down). Its address is load-bearing
+    (`GroupRegistry.gateOf` per group, corelay's adapter, the loader preflight,
+    `@prawna/repost`, the frozen cross-repo selectors), so the re-point is a
+    per-repo migration item. The four selectors stay valid while the ABI does.
+  - **Not wrapped** (the general rule §4.3(1): no governance surface ⇒ plain):
+    `BlobGit` (its per-repo owner is an auth domain, not governance — a
+    structure over it would be a backdoor over who may push; and a new address
+    is a new repo world: repoIds `keccak256(owner, name)` survive but no signer
+    can authorise under a new EIP-712 domain); `BlobGitVerifier` (stateless,
+    per-chain immutables `steel`/`receipts`/`imageId`); `BlobKzg`, `ChunkLib`
+    (libraries); the gateway's `create2` pieces (data contracts).
   - **Correction (2026-12-27, found while re-reading §5): the loader does NOT
     read `version`.** A comment on `PrawnaGateway.version` claimed it "lets the
     loader detect a gateway upgrade mid-session", and that claim was repeated
@@ -393,9 +400,9 @@ and the full browser suite passes at scale.
     no upgrade/implementation detection at all (no ERC-1967 slot read either).
     So `version` is a cheap signal a reader *could* watch, not a hook that
     exists. The comment now says so. Consequence for the migration: nothing
-    breaks if the beacon core doesn't bump it, but the plan's "the loader's
-    staleness detection silently dies" rationale for bumping is void — bump it
-    for the signal, not because a consumer depends on it.
+    breaks if the beacon core doesn't bump it. The governance plan's requirement
+    to bump it is **withdrawn** (`797a3cc`) — bumping it is optional and
+    informational only.
   - prawna takes **no external dependencies** by design (no OZ). Adopting the
     shared `eth/utils/governance` package (beacons, governance-owner adapter,
     `AuthCore` in place of the inlined `SigCheck`) would be its first import
