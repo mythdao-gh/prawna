@@ -3,88 +3,158 @@ pragma solidity ^0.8.28;
 
 import {ChunkLib} from "./ChunkLib.sol";
 import {BlobKzg} from "./BlobKzg.sol";
+import {Initializable7201} from "governance/Initializable7201.sol";
+import {IGovernanceAuthority} from "governance/IGovernanceAuthority.sol";
 
-/// @title PrawnaGateway — upgradeable on-chain module server (PLAN.md R-4).
-/// @notice UUPS-style upgradeable logic contract behind an ERC-1967 proxy.
-/// A single transferable owner can publish chunks and upgrade. Serving is
-/// EIP-5219 `request` (web3:// browsers) plus a cheaper `fetch` for the
-/// loader's EIP-1193 chain provider.
+/// @title PrawnaGateway — on-chain module server (PLAN.md R-4).
+/// @notice G-8: a governance **core** behind a `GovernedProxy` over the
+/// MultiBeacon id `prawna.Gateway`. No owner, no upgrade path of its own: the
+/// MultiBeacon's structure is the only upgrade authority, and the config gate
+/// is an `IGovernanceAuthority` seam (a bootstrap owner only until the gate is
+/// handed over). Serving is EIP-5219 `request` (web3:// browsers) plus a
+/// cheaper `fetch` for the loader's EIP-1193 chain provider.
 ///
 /// Chunk layout: a chunk (one loader module) may exceed the 24KB code limit,
 /// so it is split into pieces. Piece i of chunk `id` lives at CREATE2 salt
 /// keccak256(abi.encodePacked(id, uint256(i))). `fetch`/`request` walk
 /// pieces until a missing one, concatenating payloads — no on-chain index.
-contract PrawnaGateway {
-    // ERC-1967 implementation slot (this contract is the logic; the proxy
-    // stores the implementation address, we only gate upgrades here)
+contract PrawnaGateway is Initializable7201 {
     struct KeyValue {
         string key;
         string value;
     }
 
-    address public owner;
-    /// Bumped on upgrade (by authorizeUpgrade today, by a beacon core after a
-    /// governance migration). NOTE: no client reads this today — the loader has
-    /// no mid-session upgrade detection (checked: no read of `version()` in
-    /// packages/loader or packages/e2e). It is a cheap upgrade signal a reader
-    /// *could* watch; treat a stale value as unconstrained, not as proof the
-    /// implementation is unchanged. Lives in storage slot 1 (don't move it).
-    uint256 public version;
+    /// @dev ERC-7201 namespace for the gateway's storage (a core behind a
+    ///      GovernedProxy: its state lives in namespaced slots, not slot 0).
+    struct Layout {
+        /// @notice config gate: a governance authority (a GovernanceExecutor
+        ///         via FutarchyStructure, a Committee, ...). 0 = bootstrapping.
+        address authority;
+        /// @notice bootstrap config owner: may configure only while authority == 0
+        address bootstrapOwner;
+        /// @notice informational upgrade counter (no client reads it; the
+        ///         beacon is the upgrade authority — see D-6)
+        uint256 version;
+        /// @notice O-1 content anchor: keccak256(concat(entryId32, sha256_i...))
+        ///         over the published chunk set (ids sorted ascending). 0 = none.
+        bytes32 anchor;
+        /// @notice O-6(a): chunk id -> ordered piece addresses (one slot per chunk)
+        mapping(bytes32 => address[]) anchoredPieces;
+        /// @notice salt -> deployed piece address (set by publish)
+        mapping(bytes32 => address) pieces;
+        /// @notice O-7: content root of a payload stored in blobs
+        bytes32 blobAnchor;
+        /// @notice O-7: EIP-4844 versioned hashes of the current blob payload
+        bytes32[] blobHashes;
+        /// @notice O-7: execution block numbers of the blob transactions
+        uint256[] blobBlocks;
+        /// @notice O-7 self-reposting: block number where blob i last lived
+        uint256[] blobLocations;
+    }
 
-    /// O-1: the content anchor. keccak256(concat(entryId32, sha256_i...)) over
-    /// the published chunk set (ids sorted ascending). The full payload lives
-    /// off-chain (IPFS, user-supplied, ...); this 32-byte root is what the
-    /// chain guarantees. An anchor of 0 means "no anchored payload".
-    bytes32 public anchor;
+    /// @notice keccak256(abi.encode(uint256(keccak256("mythdao.prawna.gateway.v1")) - 1)) & ~0xff
+    bytes32 private constant GATEWAY_SLOT =
+        0xfde1939fc3b6271259dc984e9f35a8419c82aa89f94f74ce983a2e46d7bab200;
+
+    function _l() private pure returns (Layout storage l) {
+        assembly ("memory-safe") {
+            l.slot := GATEWAY_SLOT
+        }
+    }
 
     event Published(bytes32 indexed salt, address indexed piece, uint256 size);
     event AnchorSet(bytes32 indexed root);
     event BlobAnchorSet(bytes32 indexed root, uint256 blobCount);
     event BlobAnchorBlock(uint256 blockNumber);
     event BlobsReposted(bytes32 indexed root, uint256 count, uint256 blockNumber);
-    event Upgraded(address indexed implementation, uint256 version);
+    event AuthoritySet(address indexed authority);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 
     error NotOwner();
     error EmptyResource();
+    error AlreadyInitialized();
+    error NotAuthorized();
 
-    modifier onlyOwner() {
-        if (msg.sender != owner) revert NotOwner();
-        _;
+    /// @notice The config gate (a governance authority; 0 while bootstrapping).
+    function authority() external view returns (address) {
+        return _l().authority;
     }
 
+    /// @notice The bootstrap owner (0 once the gate is handed to an authority).
+    function owner() external view returns (address) {
+        return _owner();
+    }
+
+    function _owner() internal view returns (address) {
+        Layout storage l = _l();
+        return l.authority == address(0) ? l.bootstrapOwner : address(0);
+    }
+
+    /// @notice The informational upgrade counter (no client reads it).
+    function version() external view returns (uint256) {
+        return _l().version;
+    }
+
+    /// @notice O-1: the content anchor (0 = none). Read by the loader/publisher.
+    function anchor() external view returns (bytes32) {
+        return _l().anchor;
+    }
+
+    /// @notice O-7: the content root of the blob payload (0 = none).
+    /// Selector 0xf5d0996b is pinned in packages/loader and the repost package.
+    function blobAnchor() external view returns (bytes32) {
+        return _l().blobAnchor;
+    }
+
+    /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
-        owner = msg.sender;
+        _disableInitializers();
     }
 
-    /// @notice Proxy initializer: the proxy constructor delegatecalls this so
-    /// ownership lands in the PROXY's storage (a logic constructor only sets
-    /// the logic's own storage, which the proxy never reads).
-    function initialize(address initialOwner) external {
-        require(owner == address(0), "PrawnaGateway: already initialized");
-        owner = initialOwner;
-        emit OwnershipTransferred(address(0), initialOwner);
+    /// @notice One-shot initializer, called atomically by the GovernedProxy
+    ///         constructor (the proxy's storage gets the values).
+    function initialize(address initialOwner) external onlyInit {
+        Layout storage l = _l();
+        l.bootstrapOwner = initialOwner == address(0) ? msg.sender : initialOwner;
+        emit OwnershipTransferred(address(0), l.bootstrapOwner);
     }
 
-    /// @notice UUPS upgrade authorization. The proxy performs the slot
-    /// update; this contract checks ownership and bumps the version.
-    function authorizeUpgrade(address implementation) external onlyOwner {
-        version += 1;
-        emit Upgraded(implementation, version);
+    /// @notice Hand the config gate to a governance authority (bootstrap owner
+    ///         only, once). After this the bootstrap owner is retired (owner()
+    ///         reads 0) and every config call consults the authority.
+    function setAuthority(address next) external {
+        Layout storage l = _l();
+        if (msg.sender != _owner() || next == address(0)) revert NotOwner();
+        l.authority = next;
+        emit AuthoritySet(next);
     }
 
-    function transferOwnership(address newOwner) external onlyOwner {
-        emit OwnershipTransferred(owner, newOwner);
-        owner = newOwner;
+    /// @notice The config gate: the authority while set, else the bootstrap
+    ///         owner. Replaces the old `onlyOwner`.
+    modifier onlyConfig() {
+        Layout storage l = _l();
+        address a = l.authority;
+        if (a == address(0)) {
+            if (msg.sender != l.bootstrapOwner) revert NotOwner();
+        } else {
+            (bool ok, bytes memory ret) = a.staticcall(
+                abi.encodeCall(
+                    IGovernanceAuthority.isAuthorized,
+                    (address(this), msg.sender, msg.sig, msg.data)
+                )
+            );
+            if (!ok || ret.length < 32 || abi.decode(ret, (bool)) == false) revert NotAuthorized();
+        }
+        _;
     }
 
     /// @notice Publish one piece. Salt is chosen by the publisher (the
     /// deterministic piece salt of a chunk id); publishing the same salt
     /// twice reverts (CREATE2 collision), which makes updates chunk-granular:
     /// only changed chunks get new ids and thus new salts.
-    function publish(bytes32 salt, bytes calldata data) external onlyOwner returns (address piece) {
+    function publish(bytes32 salt, bytes calldata data) external onlyConfig returns (address piece) {
         piece = ChunkLib.deployPiece(salt, data);
-        pieces[salt] = piece;
+        _l().pieces[salt] = piece;
         emit Published(salt, piece, data.length);
     }
 
@@ -92,11 +162,11 @@ contract PrawnaGateway {
     /// Same per-piece CREATE2 + mapping writes as N `publish` calls, but the
     /// 21k base transaction cost and per-call overhead are paid once. A chunk
     /// that splits into 10 pieces saves ~190k gas (~$0.32 at the pinned fee).
-    function publishChunk(bytes32 id, bytes[] calldata data) external onlyOwner {
+    function publishChunk(bytes32 id, bytes[] calldata data) external onlyConfig {
         for (uint256 i = 0; i < data.length; i++) {
             bytes32 salt = keccak256(abi.encodePacked(id, i));
             address piece = ChunkLib.deployPiece(salt, data[i]);
-            pieces[salt] = piece;
+            _l().pieces[salt] = piece;
             emit Published(salt, piece, data[i].length);
         }
     }
@@ -105,8 +175,8 @@ contract PrawnaGateway {
     /// root is keccak256(concat(entryId32, sha256_1..sha256_n)) with chunks
     /// sorted ascending by id — computed by the publisher, verified by the
     /// loader before any chunk is evaluated. Owner-gated like publish.
-    function setAnchor(bytes32 root) external onlyOwner {
-        anchor = root;
+    function setAnchor(bytes32 root) external onlyConfig {
+        _l().anchor = root;
         emit AnchorSet(root);
     }
 
@@ -117,14 +187,14 @@ contract PrawnaGateway {
     /// `blobhash(i)` (EIP-4844), so the commitment is bound to the actual
     /// blobs of this tx rather than to publisher-supplied values. Replaces
     /// any previous blob payload.
-    function setBlobAnchor(bytes32 root) external onlyOwner {
-        delete _blobHashes;
-        delete _blobBlocks;
-        delete _blobLocations;
+    function setBlobAnchor(bytes32 root) external onlyConfig {
+        delete _l().blobHashes;
+        delete _l().blobBlocks;
+        delete _l().blobLocations;
         uint256 n = _collectBlobHashes();
         require(n > 0, "PrawnaGateway: no blobs in tx");
-        blobAnchor = root;
-        _blobBlocks.push(block.number);
+        _l().blobAnchor = root;
+        _l().blobBlocks.push(block.number);
         emit BlobAnchorSet(root, n);
         emit BlobAnchorBlock(block.number);
     }
@@ -134,12 +204,12 @@ contract PrawnaGateway {
     /// transaction can carry (6 on Ethereum mainnet). The root must match the
     /// current `blobAnchor` so a partial payload cannot be slipped into an
     /// unrelated anchor.
-    function extendBlobAnchor(bytes32 root) external onlyOwner {
-        require(blobAnchor != bytes32(0) && root == blobAnchor, "PrawnaGateway: wrong blob anchor");
+    function extendBlobAnchor(bytes32 root) external onlyConfig {
+        require(_l().blobAnchor != bytes32(0) && root == _l().blobAnchor, "PrawnaGateway: wrong blob anchor");
         uint256 n = _collectBlobHashes();
         require(n > 0, "PrawnaGateway: no blobs in tx");
-        _blobBlocks.push(block.number);
-        emit BlobAnchorSet(root, _blobHashes.length);
+        _l().blobBlocks.push(block.number);
+        emit BlobAnchorSet(root, _l().blobHashes.length);
         emit BlobAnchorBlock(block.number);
     }
 
@@ -147,19 +217,19 @@ contract PrawnaGateway {
     /// entry per tx; parallel to the blob groups in `blobHashes`).Readers on
     /// a beacon API derive the slot from the block timestamp.
     function blobBlocks() external view returns (uint256[] memory) {
-        return _blobBlocks;
+        return _l().blobBlocks;
     }
 
     /// @notice O-7: the blob versioned hashes of the current blob payload,
     /// in order. Each is the EIP-4844 `blobhash(i)` of the tx that carried
     /// the blob.
     function blobHashes() external view returns (bytes32[] memory) {
-        return _blobHashes;
+        return _l().blobHashes;
     }
 
     /// @notice O-7: number of blobs in the current blob payload.
     function blobCount() external view returns (uint256) {
-        return _blobHashes.length;
+        return _l().blobHashes.length;
     }
 
     /// @notice O-7: verify a blob against the on-chain blob commitment.
@@ -186,21 +256,21 @@ contract PrawnaGateway {
     }
 
     function _isAnchoredBlob(bytes32 vh) internal view returns (bool) {
-        for (uint256 i = 0; i < _blobHashes.length; i++) {
-            if (_blobHashes[i] == vh) return true;
+        for (uint256 i = 0; i < _l().blobHashes.length; i++) {
+            if (_l().blobHashes[i] == vh) return true;
         }
         return false;
     }
 
     /// @notice O-7 self-reposting: block number where blob `i` currently lives.
     function blobLocationOf(uint256 i) external view returns (uint256) {
-        return _blobLocations[i];
+        return _l().blobLocations[i];
     }
 
     /// @notice O-7 self-reposting: block numbers where each blob of the
     /// current payload was most recently carried, parallel to `blobHashes()`.
     function blobLocations() external view returns (uint256[] memory) {
-        return _blobLocations;
+        return _l().blobLocations;
     }
 
     /// @notice O-7 self-reposting: re-post the payload's blobs so they do not
@@ -216,23 +286,23 @@ contract PrawnaGateway {
     /// genuinely carries the committed blob. No trust in the caller is
     /// needed: bogus or partial posts simply revert.
     function repostBlobs(bytes32 root, uint256[] calldata indices) external {
-        require(blobAnchor != bytes32(0) && root == blobAnchor, "PrawnaGateway: wrong blob anchor");
+        require(_l().blobAnchor != bytes32(0) && root == _l().blobAnchor, "PrawnaGateway: wrong blob anchor");
         uint256 n = indices.length;
         require(n > 0, "PrawnaGateway: no indices");
         for (uint256 k = 0; k < n; k++) {
             bytes32 h = blobhash(k);
             require(h != bytes32(0), "PrawnaGateway: missing blob");
             uint256 idx = indices[k];
-            require(idx < _blobHashes.length, "PrawnaGateway: bad index");
-            require(_blobHashes[idx] == h, "PrawnaGateway: blob hash mismatch");
-            _blobLocations[idx] = block.number;
+            require(idx < _l().blobHashes.length, "PrawnaGateway: bad index");
+            require(_l().blobHashes[idx] == h, "PrawnaGateway: blob hash mismatch");
+            _l().blobLocations[idx] = block.number;
         }
         require(blobhash(n) == bytes32(0), "PrawnaGateway: extra blobs in tx");
         emit BlobAnchorBlock(block.number);
         emit BlobsReposted(root, n, block.number);
     }
 
-    /// Collect blobhash(0..) of the current transaction into `_blobHashes`
+    /// Collect blobhash(0..) of the current transaction into `_l().blobHashes`
     /// and record this block as each blob's location. `blobhash(i)` is 0 for
     /// out-of-range indices; a valid versioned hash always starts with
     /// version byte 0x01, so 0 ends the scan.
@@ -240,8 +310,8 @@ contract PrawnaGateway {
         for (uint256 i = 0;; i++) {
             bytes32 h = blobhash(i);
             if (h == bytes32(0)) break;
-            _blobHashes.push(h);
-            _blobLocations.push(block.number);
+            _l().blobHashes.push(h);
+            _l().blobLocations.push(block.number);
             n++;
         }
     }
@@ -254,12 +324,12 @@ contract PrawnaGateway {
     /// bytes[] calldata, so no contract-side copy loop). Read back via
     /// `fetchAnchored`. Use this for small fully-on-chain dApps; `publish`
     /// + `publishChunk` remain for the salt-predictable path.
-    function publishChunkAnchored(bytes32 id, bytes[] calldata data) external onlyOwner {
+    function publishChunkAnchored(bytes32 id, bytes[] calldata data) external onlyConfig {
         address[] memory addrs = new address[](data.length);
         for (uint256 i = 0; i < data.length; i++) {
             addrs[i] = ChunkLib.deployPiecePlain(data[i]);
         }
-        anchoredPieces[id] = addrs;
+        _l().anchoredPieces[id] = addrs;
         emit Published(id, addrs[0], data.length);
     }
 
@@ -270,9 +340,9 @@ contract PrawnaGateway {
     /// immutable once deployed.
     function publishAnchoredPiece(bytes32 id, uint256 index, bytes calldata data)
         external
-        onlyOwner
+        onlyConfig
     {
-        address[] storage addrs = anchoredPieces[id];
+        address[] storage addrs = _l().anchoredPieces[id];
         while (addrs.length <= index) {
             addrs.push(address(0));
         }
@@ -283,7 +353,7 @@ contract PrawnaGateway {
 
     /// @notice O-6(a): fetch a chunk published with `publishChunkAnchored`.
     function fetchAnchored(bytes32 id) external view returns (bytes memory out) {
-        address[] memory addrs = anchoredPieces[id];
+        address[] memory addrs = _l().anchoredPieces[id];
         require(addrs.length > 0, "PrawnaGateway: unknown anchored chunk");
         uint256 total = 0;
         for (uint256 i = 0; i < addrs.length; i++) {
@@ -341,29 +411,8 @@ contract PrawnaGateway {
     function _pieceOf(bytes32 id, uint256 index) internal view returns (address) {
         // the publisher computes piece salts the same way off-chain
         bytes32 salt = keccak256(abi.encodePacked(id, index));
-        return pieces[salt];
+        return _l().pieces[salt];
     }
-
-    /// salt -> deployed piece address (set by publish)
-    mapping(bytes32 => address) public pieces;
-
-    // O-7 state: appended after the pre-existing storage so the layout stays
-    // upgrade-compatible with deployed proxies.
-    /// @notice O-7: the content root of a payload stored in blobs (sha256 of
-    /// the canonical manifest bytes, same convention as `anchor`).
-    bytes32 public blobAnchor;
-    /// @notice O-7: the EIP-4844 versioned hashes of the current blob
-    /// payload, read from `blobhash(i)` in the publishing transactions.
-    bytes32[] internal _blobHashes;
-    /// @notice O-7: execution block numbers of the blob transactions (one
-    /// per tx; beacon-API readers derive the slot from the block timestamp).
-    uint256[] internal _blobBlocks;
-    /// @notice O-7 self-reposting: block number in which blob `i` was most
-    /// recently carried, parallel to `_blobHashes`. Starts at the publishing
-    /// block and is refreshed by `repostBlobs`, so a beacon reader always has
-    /// a fresh block/slot to fetch the (ephemeral) blob bytes from. Appended
-    /// after `_blobBlocks` to keep the proxy storage layout upgrade-safe.
-    uint256[] internal _blobLocations;
 
     // -- EIP-5219 ----------------------------------------------------------
 

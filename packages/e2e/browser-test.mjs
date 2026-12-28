@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { ethers } from "ethers";
 import { chromium } from "playwright";
 import { publishChunks, chainProvider } from "../publisher/src/index.js";
+import { deployGateway } from "./governed.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEMO = path.join(__dirname, "fixtures/demo");
@@ -68,13 +69,6 @@ function serveDir(dir) {
   return new Promise((resolve) => server.listen(0, () => resolve(server)));
 }
 
-function compile(contract) {
-  const artifact = JSON.parse(
-    readFileSync(path.join(__dirname, `../../contracts/out/${contract}.sol/${contract}.json`), "utf-8")
-  );
-  return { abi: artifact.abi, bytecode: artifact.bytecode.object };
-}
-
 // Patch the built index.html: inject a CSP meta and the config script.
 function hostPage(distDir, { csp, configInline, entryScript }) {
   const html = `<!doctype html>
@@ -89,23 +83,6 @@ ${configInline ? `<script>${configInline}</script>` : ""}
   writeFileSync(path.join(distDir, "index.html"), html);
 }
 
-async function bootAndAssert(browser, url, label) {
-  const page = await browser.newPage();
-  const failures = [];
-  page.on("pageerror", (e) => failures.push(`pageerror: ${e.message}`));
-  page.on("console", (m) => { if (m.type() === "error") failures.push(`console: ${m.text()}`); });
-  await page.goto(url);
-  await page.waitForFunction(() => document.getElementById("app")?.children.length > 0, null, { timeout: 15000 });
-  const text = await page.textContent("#app");
-  if (!text.includes("Demo")) throw new Error(`${label}: missing heading (got: ${text})`);
-  if (!text.includes("total: 14")) throw new Error(`${label}: wrong total (got: ${text})`);
-  if (failures.length) throw new Error(`${label}: page errors:\n${failures.join("\n")}`);
-  const loaded = await page.evaluate(() => Object.keys(globalThis.__prawnaLoaded ?? {}).length >= 0);
-  console.log(`  ${label}: rendered "${text.replaceAll("\n", " ").trim()}"`);
-  await page.close();
-  return loaded;
-}
-
 async function main() {
   const browser = await chromium.launch();
 
@@ -113,7 +90,6 @@ async function main() {
   console.log("scenario A: eval-allowed + on-chain (EIP-1193 only)");
   run("npx", ["vite", "build", "--mode", "onchain"]);
   const distA = path.join(DEMO, "dist");
-  const manifestA = JSON.parse(readFileSync(path.join(distA, "prawna-manifest.json"), "utf-8"));
 
   // start anvil, deploy gateway, publish the compressed chunks
   const anvil = spawn("anvil", ["--port", String(ANVIL_PORT), "--silent"], { stdio: "ignore" });
@@ -121,12 +97,8 @@ async function main() {
   await waitForRpc(RPC);
   const provider = new ethers.JsonRpcProvider(RPC);
   const signer = await provider.getSigner(0);
-  const gw = compile("PrawnaGateway");
-  const px = compile("PrawnaProxy");
-  const logic = await (await new ethers.ContractFactory(gw.abi, gw.bytecode, signer).deploy()).waitForDeployment();
-  const initData = new ethers.Interface(gw.abi).encodeFunctionData("initialize", [await signer.getAddress()]);
-  const proxy = await (await new ethers.ContractFactory(px.abi, px.bytecode, signer).deploy(await logic.getAddress(), initData)).waitForDeployment();
-  const gatewayAddress = await proxy.getAddress();
+  // G-8: gateway = core behind a GovernedProxy (id prawna.Gateway)
+  const { address: gatewayAddress } = await deployGateway(signer);
 
   const chunkSources = {};
   for (const f of readdirSync(path.join(distA, "chunks"))) {

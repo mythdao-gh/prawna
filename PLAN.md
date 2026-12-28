@@ -361,11 +361,27 @@ and the full browser suite passes at scale.
   record it in-repo; price gas at the pinned block's base fee; warn when the
   live fee deviates. Base fees are hard for an adversary to jack up.
 - **D-6 Governance / beacon migration** (from `eth/PLAN-governance.md`; review
-  2026-12-27, revised for the MultiBeacon design `2794f47` / `797a3cc`): cores
-  are only for contracts that *can have governance*; one `MultiBeacon` holds a
-  set of contracts (`bytes32 id → implementation`) and a pluggable governance
-  structure gates `setImplementation` (NullStructure = frozen/“permissionless”).
-  prawna's disposition:
+  2026-12-27, revised for the MultiBeacon design `2794f47` / `797a3cc`):
+  cores are only for contracts that *can have governance*; one `MultiBeacon`
+  holds a set of contracts (`bytes32 id → implementation`) and a pluggable
+  governance structure gates `setImplementation` (NullStructure = frozen/“permissionless”).
+  **LANDED in prawna (G-8, 2026-12-27)** — the fresh-deployment case, since
+  nothing was ever deployed: `PrawnaGateway` → core behind a `GovernedProxy`
+  over MultiBeacon id `prawna.Gateway`; `BlobGate` → core behind its **own**
+  `GovernedProxy`/MultiBeacon id `prawna.BlobGate` (separate — one governance
+  decision must not move both); `PrawnaProxy.sol` **deleted**; `PrawnaGateway`
+  and `BlobGate` lost `owner`/`onlyOwner`/`authorizeUpgrade`/`transferOwnership`
+  and moved their state to ERC-7201 slots (`mythdao.prawna.gateway.v1` →
+  `0xfde1939f…b200`, `mythdao.prawna.blobgate.v1` → `0xcaf73211…ed00`), with a
+  config gate (`authority` + bootstrap `owner`, `setAuthority`, `onlyConfig`
+  consulting `IGovernanceAuthority.isAuthorized(core, caller, selector, data)`);
+  the legacy ABI selectors (`enforced`, `maxAgeOf`, `blobAnchor`, `blobHashes`,
+  `blobLocations`, `liveness`, `requireLive`, `requireLivePayload`) are
+  unchanged and pinned by `contracts/test/Governance.t.sol`; `BlobGit`,
+  `BlobGitVerifier`, `BlobKzg`, `ChunkLib` and the `create2` pieces stay
+  unwrapped. Foundry 144 tests (13 suites, including the new governance suite),
+  loader 46, repost 5, publisher 3, all five e2e proofs green.
+  prawna's disposition as decided during review:
   - **`PrawnaGateway` keeps its address** — it is the CREATE2 deployer of every
     published piece and `pieceAddressOf` uses `address(this)`, so a new address
     would orphan all published content. It migrates in place: the

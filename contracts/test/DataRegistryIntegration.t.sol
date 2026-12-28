@@ -2,6 +2,8 @@
 pragma solidity ^0.8.28;
 
 import {BlobGate, AnchorKind, AnchorView, IDataRegistryLike} from "../src/BlobGate.sol";
+import {GovernedProxy} from "governance/GovernedProxy.sol";
+import {TestBeacon, GovIds} from "./GovernanceFixture.sol";
 import {DataRegistry} from "./vendor/blobregistry/DataRegistry.sol";
 import {IDataCommitment} from "./vendor/blobregistry/IDataCommitment.sol";
 import {BlobLib} from "./vendor/blobregistry/BlobLib.sol";
@@ -47,8 +49,19 @@ contract DataRegistryIntegrationTest {
 
     address constant APP = address(0xA11CE);
 
+    TestBeacon gateBeacon;
+
     function setUp() public {
-        gate = new BlobGate();
+        gateBeacon = new TestBeacon(
+            GovIds.BLOB_GATE, address(new BlobGate()), address(this)
+        );
+        gate = BlobGate(
+            payable(address(new GovernedProxy(
+                address(gateBeacon.beacon()),
+                GovIds.BLOB_GATE,
+                abi.encodeCall(BlobGate.initialize, (address(this)))
+            )))
+        );
         registry = new DataRegistry(address(this));
         scheme = new BlobAnchoredScheme();
         schemeId = scheme.schemeId();

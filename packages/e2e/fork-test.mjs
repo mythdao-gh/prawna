@@ -20,27 +20,11 @@ import {
   setAnchor,
 } from "../publisher/src/index.js";
 import { load, sha256Hex } from "../loader/src/runtime.js";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
+import { deployGateway } from "./governed.mjs";
 
 const FORK_URL = process.env.BASE_RPC_URL ?? "https://mainnet.base.org";
 const ANVIL_PORT = 18545;
 const RPC = `http://127.0.0.1:${ANVIL_PORT}`;
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-function compile(contract) {
-  const artifact = JSON.parse(
-    readFileSync(
-      path.join(
-        __dirname,
-        `../../contracts/out/${contract}.sol/${contract}.json`
-      ),
-      "utf-8"
-    )
-  );
-  return { abi: artifact.abi, bytecode: artifact.bytecode.object };
-}
 
 async function waitForRpc(url, tries = 50) {
   for (let i = 0; i < tries; i++) {
@@ -83,18 +67,9 @@ async function main() {
   const baseFeeGwei = Number(feeData.gasPrice ?? 0n) / 1e9;
   console.log(`base fee at pinned block: ${baseFeeGwei.toFixed(6)} gwei; ETH/USD snapshot $${ETH_USD}`);
 
-  // deploy logic + proxy
-  const gw = compile("PrawnaGateway");
-  const px = compile("PrawnaProxy");
-  const logicFactory = new ethers.ContractFactory(gw.abi, gw.bytecode, signer);
-  const logic = await logicFactory.deploy();
-  await logic.waitForDeployment();
-  const proxyFactory = new ethers.ContractFactory(px.abi, px.bytecode, signer);
-  const initData = new ethers.Interface(gw.abi).encodeFunctionData("initialize", [await signer.getAddress()]);
-  const proxy = await proxyFactory.deploy(await logic.getAddress(), initData);
-  await proxy.waitForDeployment();
-  const gateway = new ethers.Contract(await proxy.getAddress(), gw.abi, signer);
-  console.log(`gateway deployed at ${await proxy.getAddress()}`);
+  // G-8: gateway = core behind a GovernedProxy (id prawna.Gateway)
+  const { address: gatewayAddress, contract: gateway } = await deployGateway(signer);
+  console.log(`gateway deployed at ${gatewayAddress}`);
 
   // build a realistic chunk set: a multi-module graph plus a larger payload
   const modules = [];
@@ -123,7 +98,7 @@ async function main() {
   const totalBytes = Object.values(allChunks).reduce((a, c) => a + c.length, 0);
   console.log(`publishing ${Object.keys(allChunks).length} chunks, ${totalBytes} bytes total`);
 
-  const { manifest, report } = await publishChunks(allChunks, await proxy.getAddress(), signer, {
+  const { report } = await publishChunks(allChunks, gatewayAddress, signer, {
     baseFeeGwei,
   });
 
@@ -137,14 +112,14 @@ async function main() {
   const eth1193 = {
     request: async ({ method, params }) => provider.send(method, params),
   };
-  const chainProv = chainProvider(await proxy.getAddress(), eth1193);
+  const chainProv = chainProvider(gatewayAddress, eth1193);
   const ns = await load(entry, chainProv);
   console.log(`\nentry chunk loaded via chain provider: val=${ns.val}, fn119=${ns.fn119()}`);
 
   // --- O-1: anchor mode — the same chunk set, but the chain stores ONLY a
   // 32-byte root; the manifest + chunks live off-chain and are verified
   // against that root before any chunk is evaluated ---
-  const gwAddress = await proxy.getAddress();
+  const gwAddress = gatewayAddress;
   const anchored = await buildAnchoredManifest(allChunks, entry);
   const anchorSet = await setAnchor(gwAddress, anchored.root, signer, { baseFeeGwei });
   console.log(`\nO-1: anchor set to ${anchored.root.slice(0, 18)}... (${anchorSet.gas} gas, $${anchorSet.usd.toFixed(6)})`);

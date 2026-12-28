@@ -11,10 +11,8 @@
 import { spawn } from "node:child_process";
 import { ethers } from "ethers";
 import { loadKZG } from "kzg-wasm";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
 import { assemble } from "../loader/src/index.js";
+import { deployGateway } from "./governed.mjs";
 import { loadFromBlobs, loadFromBlobsVerified } from "../loader/src/runtime.js";
 import {
   publishBlobPayload,
@@ -25,14 +23,6 @@ import {
 
 const ANVIL_PORT = 18795;
 const RPC = `http://127.0.0.1:${ANVIL_PORT}`;
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-function compile(contract) {
-  const artifact = JSON.parse(
-    readFileSync(path.join(__dirname, `../../contracts/out/${contract}.sol/${contract}.json`), "utf-8")
-  );
-  return { abi: artifact.abi, bytecode: artifact.bytecode.object };
-}
 
 async function waitForRpc(url, tries = 50) {
   for (let i = 0; i < tries; i++) {
@@ -60,21 +50,10 @@ async function main() {
     provider
   );
 
-  // deploy gateway logic + proxy
-  const gw = compile("PrawnaGateway");
-  const px = compile("PrawnaProxy");
-  const logic = await new ethers.ContractFactory(gw.abi, gw.bytecode, signer).deploy();
-  await logic.waitForDeployment();
-  const initData = new ethers.Interface(gw.abi).encodeFunctionData("initialize", [
-    await signer.getAddress(),
-  ]);
-  const proxy = await new ethers.ContractFactory(px.abi, px.bytecode, signer).deploy(
-    await logic.getAddress(),
-    initData
-  );
-  await proxy.waitForDeployment();
-  const gatewayAddress = await proxy.getAddress();
-  console.log(`gateway at ${gatewayAddress}`);
+  // G-8: the gateway is a core behind a GovernedProxy over MultiBeacon id
+  // prawna.Gateway (no hand-rolled UUPS proxy any more)
+  const { address: gatewayAddress } = await deployGateway(signer);
+  console.log(`gateway at ${gatewayAddress} (governed proxy, id prawna.Gateway)`);
 
   // a small app graph
   const graph = [

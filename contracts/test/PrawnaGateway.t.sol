@@ -2,7 +2,10 @@
 pragma solidity ^0.8.28;
 
 import {PrawnaGateway} from "../src/PrawnaGateway.sol";
-import {PrawnaProxy} from "../src/PrawnaProxy.sol";
+import {GovernedProxy} from "governance/GovernedProxy.sol";
+import {TestBeacon, GovIds} from "./GovernanceFixture.sol";
+import {OwnedAuthority} from "governance/OwnedAuthority.sol";
+import {MultiBeacon} from "governance/MultiBeacon.sol";
 
 /// Minimal cheatcode interface (no forge-std dependency — compartment rule)
 interface Vm {
@@ -18,8 +21,21 @@ contract PrawnaGatewayTest {
 
     PrawnaGateway gateway;
 
+    TestBeacon beaconSet;
+
     function setUp() public {
-        gateway = new PrawnaGateway();
+        // G-8: the gateway is a core behind a GovernedProxy over
+        // MultiBeacon id prawna.Gateway (a test contract owns the structure).
+        beaconSet = new TestBeacon(
+            GovIds.GATEWAY, address(new PrawnaGateway()), address(this)
+        );
+        gateway = PrawnaGateway(
+            payable(address(new GovernedProxy(
+                address(beaconSet.beacon()),
+                GovIds.GATEWAY,
+                abi.encodeCall(PrawnaGateway.initialize, (address(this)))
+            )))
+        );
     }
 
     function test_publishAndFetch() public {
@@ -76,39 +92,60 @@ contract PrawnaGatewayTest {
         gateway.publish(bytes32(uint256(123)), "x");
     }
 
-    function test_ownershipTransfer() public {
-        address alice = vm.addr(1);
-        gateway.transferOwnership(alice);
-        vm.prank(alice);
+    function test_authorityHandoverRetiresBootstrapOwner() public {
+        // G-8: transferOwnership is gone. Config is gated by an
+        // IGovernanceAuthority (or the bootstrap owner until setAuthority).
+        OwnedAuthority auth = new OwnedAuthority();
+        gateway.setAuthority(address(auth));
+        assert(address(gateway.authority()) == address(auth));
+        assert(gateway.owner() == address(0)); // bootstrap owner retired
+
+        // OwnedAuthority keys by msg.sender (= the core = the proxy address),
+        // so the claim must come from the gateway itself. In practice the core
+        // claims in its initializer (delegatecalled by the proxy); here we
+        // prank as the gateway to model that.
+        vm.prank(address(gateway));
+        auth.claim(abi.encode(address(this)));
         gateway.publish(keccak256(abi.encodePacked(bytes32(uint256(9)), uint256(0))), "y");
         assertEq(gateway.fetch(bytes32(uint256(9))), bytes("y"));
+
+        // a stranger is refused
+        vm.prank(vm.addr(0xBAD));
+        vm.expectRevert();
+        gateway.publish(bytes32(uint256(10)), "z");
     }
 
-    function test_upgradeViaProxy() public {
-        PrawnaGateway logic = new PrawnaGateway();
-        PrawnaProxy proxy = new PrawnaProxy(
-            address(logic),
-            abi.encodeWithSignature("initialize(address)", address(this))
-        );
-        PrawnaGateway throughProxy = PrawnaGateway(payable(address(proxy)));
-        throughProxy.publish(keccak256(abi.encodePacked(bytes32(uint256(7)), uint256(0))), "v1-data");
-
+    function test_upgradeViaBeacon() public {
+        gateway.publish(keccak256(abi.encodePacked(bytes32(uint256(7)), uint256(0))), "v1-data");
+        // the MultiBeacon structure moves the id to a new implementation
+        address oldImpl = address(beaconSet.beacon().implementation(GovIds.GATEWAY));
         PrawnaGateway logicV2 = new PrawnaGateway();
-        proxy.upgradeTo(address(logicV2));
-        // chunk data survives the upgrade (storage lives in the proxy)
-        assertEq(throughProxy.fetch(bytes32(uint256(7))), bytes("v1-data"));
+        beaconSet.upgrade(GovIds.GATEWAY, address(logicV2));
+        assert(address(beaconSet.beacon().implementation(GovIds.GATEWAY)) == address(logicV2));
+        assert(oldImpl != address(logicV2));
+        // chunk data survives the upgrade (state lives in the proxy)
+        assertEq(gateway.fetch(bytes32(uint256(7))), bytes("v1-data"));
     }
 
-    function test_nonOwnerCannotUpgrade() public {
-        PrawnaGateway logic = new PrawnaGateway();
-        PrawnaProxy proxy = new PrawnaProxy(
-            address(logic),
-            abi.encodeWithSignature("initialize(address)", address(this))
-        );
+    function test_strangerCannotUpgradeThroughBeacon() public {
         PrawnaGateway logicV2 = new PrawnaGateway();
+        // NB: hoist the beacon into a local first — `beaconSet.beacon()` is
+        // itself an external call and would consume the vm.prank below.
+        MultiBeacon b = beaconSet.beacon();
         vm.prank(vm.addr(2));
         vm.expectRevert();
-        proxy.upgradeTo(address(logicV2));
+        b.setImplementation(GovIds.GATEWAY, address(logicV2), "");
+    }
+
+    /// A legacy UUPS-style upgradeTo must not exist on the new core: the
+    /// beacon is the only upgrade authority.
+    function test_coreHasNoLegacyUpgrade() public {
+        // calling authorizeUpgrade on the proxy delegatecalls the core, which
+        // has no such function -> reverts (no fallback in the core)
+        (bool ok,) = address(gateway).call(
+            abi.encodeWithSignature("authorizeUpgrade(address)", address(0x1))
+        );
+        assert(!ok);
     }
 
     // -- gas measurement ----------------------------------------------------
@@ -159,12 +196,25 @@ contract PrawnaGatewayO6Test {
 
     PrawnaGateway gateway;
 
+    TestBeacon beaconSet;
+
     function setUp() public {
-        gateway = new PrawnaGateway();
+        // G-8: the gateway is a core behind a GovernedProxy over
+        // MultiBeacon id prawna.Gateway (a test contract owns the structure).
+        beaconSet = new TestBeacon(
+            GovIds.GATEWAY, address(new PrawnaGateway()), address(this)
+        );
+        gateway = PrawnaGateway(
+            payable(address(new GovernedProxy(
+                address(beaconSet.beacon()),
+                GovIds.GATEWAY,
+                abi.encodeCall(PrawnaGateway.initialize, (address(this)))
+            )))
+        );
     }
 
     function test_setAnchorCommit() public {
-        // this test contract IS the owner (constructor sets owner = msg.sender)
+        // this test contract is the bootstrap owner (initialize set it)
         gateway.setAnchor(bytes32(uint256(42)));
         assert(gateway.anchor() == bytes32(uint256(42)));
         vm.prank(vm.addr(0xBAD));
@@ -291,8 +341,21 @@ contract PrawnaGatewayBlobTest {
 
     PrawnaGateway gateway;
 
+    TestBeacon beaconSet;
+
     function setUp() public {
-        gateway = new PrawnaGateway();
+        // G-8: the gateway is a core behind a GovernedProxy over
+        // MultiBeacon id prawna.Gateway (a test contract owns the structure).
+        beaconSet = new TestBeacon(
+            GovIds.GATEWAY, address(new PrawnaGateway()), address(this)
+        );
+        gateway = PrawnaGateway(
+            payable(address(new GovernedProxy(
+                address(beaconSet.beacon()),
+                GovIds.GATEWAY,
+                abi.encodeCall(PrawnaGateway.initialize, (address(this)))
+            )))
+        );
     }
 
     function _twoHashes() internal pure returns (bytes32[] memory hs) {
@@ -543,8 +606,21 @@ contract PrawnaGatewayBlobKzgTest {
 
     PrawnaGateway gateway;
 
+    TestBeacon beaconSet;
+
     function setUp() public {
-        gateway = new PrawnaGateway();
+        // G-8: the gateway is a core behind a GovernedProxy over
+        // MultiBeacon id prawna.Gateway (a test contract owns the structure).
+        beaconSet = new TestBeacon(
+            GovIds.GATEWAY, address(new PrawnaGateway()), address(this)
+        );
+        gateway = PrawnaGateway(
+            payable(address(new GovernedProxy(
+                address(beaconSet.beacon()),
+                GovIds.GATEWAY,
+                abi.encodeCall(PrawnaGateway.initialize, (address(this)))
+            )))
+        );
     }
 
     function _blob() internal pure returns (bytes memory blob) {

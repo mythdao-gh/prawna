@@ -12,9 +12,7 @@
 import { spawn } from "node:child_process";
 import { ethers } from "ethers";
 import { loadKZG } from "kzg-wasm";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
+import { deployGateway } from "./governed.mjs";
 import { assemble } from "../loader/src/index.js";
 import { loadFromBlobs, readBlobAnchor } from "../loader/src/runtime.js";
 import { publishBlobPayload, anvilBlobSource } from "../publisher/src/index.js";
@@ -22,14 +20,6 @@ import { repostBlobs, repostOnce, readAnchor, rpcBlobSource } from "../repost/sr
 
 const ANVIL_PORT = 18796;
 const RPC = `http://127.0.0.1:${ANVIL_PORT}`;
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-function compile(contract) {
-  const artifact = JSON.parse(
-    readFileSync(path.join(__dirname, `../../contracts/out/${contract}.sol/${contract}.json`), "utf-8")
-  );
-  return { abi: artifact.abi, bytecode: artifact.bytecode.object };
-}
 
 async function waitForRpc(url, tries = 50) {
   for (let i = 0; i < tries; i++) {
@@ -62,19 +52,7 @@ async function main() {
     provider
   );
 
-  const gw = compile("PrawnaGateway");
-  const px = compile("PrawnaProxy");
-  const logic = await new ethers.ContractFactory(gw.abi, gw.bytecode, owner).deploy();
-  await logic.waitForDeployment();
-  const initData = new ethers.Interface(gw.abi).encodeFunctionData("initialize", [
-    await owner.getAddress(),
-  ]);
-  const proxy = await new ethers.ContractFactory(px.abi, px.bytecode, owner).deploy(
-    await logic.getAddress(),
-    initData
-  );
-  await proxy.waitForDeployment();
-  const gatewayAddress = await proxy.getAddress();
+  const { address: gatewayAddress } = await deployGateway(owner);
 
   const graph = [
     { path: "src/values.js", source: `export const base = 40;` },

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {GovernedProxy} from "governance/GovernedProxy.sol";
+import {TestBeacon, GovIds} from "./GovernanceFixture.sol";
 import {BlobGate, AnchorKind, AnchorView, IDataRegistryLike} from "../src/BlobGate.sol";
 
 interface Vm {
@@ -43,8 +45,21 @@ contract BlobGateTest {
     BlobGate gate;
     FakeAnchor anchor;
 
+    TestBeacon gateBeacon;
+
     function setUp() public {
-        gate = new BlobGate();
+        // G-8: BlobGate is a core behind a GovernedProxy over its OWN
+        // MultiBeacon id prawna.BlobGate (separate beacon from the gateway's).
+        gateBeacon = new TestBeacon(
+            GovIds.BLOB_GATE, address(new BlobGate()), address(this)
+        );
+        gate = BlobGate(
+            payable(address(new GovernedProxy(
+                address(gateBeacon.beacon()),
+                GovIds.BLOB_GATE,
+                abi.encodeCall(BlobGate.initialize, (address(this)))
+            )))
+        );
         anchor = new FakeAnchor();
         vm.roll(1000);
     }
@@ -221,8 +236,19 @@ contract BlobGateRegistryTest {
     bytes32 constant COMMITMENT = keccak256("blob-versioned-hash");
     bytes32 constant COMMITMENT_ID = keccak256("commitment-id");
 
+    TestBeacon gateBeacon;
+
     function setUp() public {
-        gate = new BlobGate();
+        gateBeacon = new TestBeacon(
+            GovIds.BLOB_GATE, address(new BlobGate()), address(this)
+        );
+        gate = BlobGate(
+            payable(address(new GovernedProxy(
+                address(gateBeacon.beacon()),
+                GovIds.BLOB_GATE,
+                abi.encodeCall(BlobGate.initialize, (address(this)))
+            )))
+        );
         registry = new FakeRegistry();
         gate.setDataRegistry(IDataRegistryLike(address(registry)));
         vm.roll(1000);

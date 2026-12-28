@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {Initializable7201} from "governance/Initializable7201.sol";
+import {IGovernanceAuthority} from "governance/IGovernanceAuthority.sol";
+
 /// @title BlobGate — "is my frontend still on-chain?" as a transaction precondition.
 /// @notice An on-chain app that only makes sense next to its frontend can require
 /// the frontend's blob anchor to still be *live* before accepting a call. Blob
@@ -100,80 +103,168 @@ struct AnchorView {
 /// @title BlobGate
 /// @notice One shared instance answers for many apps, keyed by the app's anchor
 /// source, the same way `AttestationGate` is configured.
-contract BlobGate {
+contract BlobGate is Initializable7201 {
     /// Default staleness bound: half of the ~18 day retention window
     /// (4096 epochs × 32 slots), leaving the other half as repost headroom.
     uint256 public constant DEFAULT_MAX_AGE = (4096 * 32) / 2;
 
-    /// @notice app (its anchor-source contract) => allowed staleness in blocks.
-    /// Zero means "use DEFAULT_MAX_AGE".
-    mapping(address => uint256) public maxAgeOf;
-    /// @notice app => whether the gate is enforced for it at all.
-    mapping(address => bool) public enforced;
-    /// @notice app => how to resolve its anchor (default: Direct).
-    mapping(address => AnchorKind) public anchorKind;
-    /// @notice app => the DataRegistry commitmentId (only for
-    /// DataRegistryCommitment kind).
-    mapping(address => bytes32) public anchorRef;
-    /// @notice The DataRegistry consulted for DataRegistryCommitment anchors
-    /// (zero = that route is unusable).
-    IDataRegistryLike public dataRegistry;
+    /// @dev ERC-7201 namespace for the gate's storage (G-8: a core behind a
+    ///      GovernedProxy over its own MultiBeacon id `prawna.BlobGate` —
+    ///      its own beacon, not coupled to the gateway's).
+    struct Layout {
+        /// @notice config gate: a governance authority (governance object or
+        ///         an OwnedAuthority over the bootstrap owner). 0 = bootstrap.
+        address authority;
+        /// @notice bootstrap config owner: may configure while authority == 0
+        address bootstrapOwner;
+        /// @notice app (its anchor-source contract) => allowed staleness in blocks
+        mapping(address => uint256) maxAgeOf;
+        /// @notice app => whether the gate is enforced for it at all
+        mapping(address => bool) enforced;
+        /// @notice app => how to resolve its anchor (default: Direct)
+        mapping(address => AnchorKind) anchorKind;
+        /// @notice app => the DataRegistry commitmentId (DataRegistry route)
+        mapping(address => bytes32) anchorRef;
+        /// @notice The DataRegistry for DataRegistryCommitment anchors (0 = unusable)
+        IDataRegistryLike dataRegistry;
+    }
 
-    address public owner;
+    /// @notice keccak256(abi.encode(uint256(keccak256("mythdao.prawna.blobgate.v1")) - 1)) & ~0xff
+    bytes32 private constant GATE_SLOT =
+        0xcaf732117c41bc3ec4a15087bae2ef23c143922514e7fb6e31e6dfc63de9ed00;
+
+    function _l() private pure returns (Layout storage l) {
+        assembly ("memory-safe") {
+            l.slot := GATE_SLOT
+        }
+    }
 
     event EnforcementSet(address indexed app, bool enforced, uint256 maxAge);
     event AnchorSourceSet(address indexed app, AnchorKind kind, bytes32 anchorRef);
     event DataRegistrySet(address indexed registry);
+    event AuthoritySet(address indexed authority);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 
     error NotOwner();
+    error NotAuthorized();
     error NoAnchor(address app);
     error StaleAnchor(address app, uint256 oldestLocation, uint256 maxAge);
     error PayloadMismatch(bytes32 expected, bytes32 actual);
+    error AlreadyInitialized();
 
-    constructor() {
-        owner = msg.sender;
+    // ── governance seam (G-8) ────────────────────────────────────────────
+
+    /// @notice The config gate (a governance authority; 0 while bootstrapping).
+    function authority() external view returns (address) {
+        return _l().authority;
     }
 
-    modifier onlyOwner() {
-        if (msg.sender != owner) revert NotOwner();
+    /// @notice The bootstrap owner (0 once the gate is handed to an authority).
+    function owner() external view returns (address) {
+        return _owner();
+    }
+
+    function _owner() internal view returns (address) {
+        Layout storage l = _l();
+        return l.authority == address(0) ? l.bootstrapOwner : address(0);
+    }
+
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
+    /// @notice One-shot initializer (called atomically by the GovernedProxy ctor).
+    function initialize(address initialOwner) external onlyInit {
+        Layout storage l = _l();
+        l.bootstrapOwner = initialOwner == address(0) ? msg.sender : initialOwner;
+        emit OwnershipTransferred(address(0), l.bootstrapOwner);
+    }
+
+    /// @notice Hand the config gate to a governance authority (bootstrap owner
+    ///         only, once). After this owner() reads 0 and config consults it.
+    function setAuthority(address next) external {
+        Layout storage l = _l();
+        if (msg.sender != _owner() || next == address(0)) revert NotOwner();
+        l.authority = next;
+        emit AuthoritySet(next);
+    }
+
+    /// @notice The config gate: the authority while set, else the bootstrap owner.
+    modifier onlyConfig() {
+        Layout storage l = _l();
+        address a = l.authority;
+        if (a == address(0)) {
+            if (msg.sender != l.bootstrapOwner) revert NotOwner();
+        } else {
+            (bool ok, bytes memory ret) = a.staticcall(
+                abi.encodeCall(
+                    IGovernanceAuthority.isAuthorized,
+                    (address(this), msg.sender, msg.sig, msg.data)
+                )
+            );
+            if (!ok || ret.length < 32 || abi.decode(ret, (bool)) == false) revert NotAuthorized();
+        }
         _;
+    }
+
+    // ── public reads of the config mappings (ABI selectors are cross-repo
+    //    frozen: enforced(address) 0x3f553ed4, maxAgeOf(address) 0xff967d16) ──
+
+    /// @notice app => allowed staleness in blocks (0 = DEFAULT_MAX_AGE).
+    function maxAgeOf(address app) external view returns (uint256) {
+        return _l().maxAgeOf[app];
+    }
+
+    /// @notice app => whether the gate is enforced for it at all.
+    function enforced(address app) external view returns (bool) {
+        return _l().enforced[app];
+    }
+
+    /// @notice app => how to resolve its anchor (default: Direct).
+    function anchorKind(address app) external view returns (AnchorKind) {
+        return _l().anchorKind[app];
+    }
+
+    /// @notice app => the DataRegistry commitmentId (DataRegistry route).
+    function anchorRef(address app) external view returns (bytes32) {
+        return _l().anchorRef[app];
+    }
+
+    /// @notice The DataRegistry consulted for DataRegistryCommitment anchors.
+    function dataRegistry() external view returns (IDataRegistryLike) {
+        return _l().dataRegistry;
     }
 
     /// @notice Turn the gate on/off for an app and set its staleness bound.
     /// @param maxAge blocks of allowed staleness for the app's oldest blob
     ///        location (0 = DEFAULT_MAX_AGE).
-    function setEnforcement(address app, bool on, uint256 maxAge) external onlyOwner {
-        enforced[app] = on;
-        maxAgeOf[app] = maxAge;
+    function setEnforcement(address app, bool on, uint256 maxAge) external onlyConfig {
+        _l().enforced[app] = on;
+        _l().maxAgeOf[app] = maxAge;
         emit EnforcementSet(app, on, maxAge);
     }
 
     /// @notice Point an app at a DataRegistry commitment (or back to Direct).
-    function setAnchorSource(address app, AnchorKind kind, bytes32 ref_) external onlyOwner {
-        anchorKind[app] = kind;
-        anchorRef[app] = ref_;
+    function setAnchorSource(address app, AnchorKind kind, bytes32 ref_) external onlyConfig {
+        _l().anchorKind[app] = kind;
+        _l().anchorRef[app] = ref_;
         emit AnchorSourceSet(app, kind, ref_);
     }
 
-    function setDataRegistry(IDataRegistryLike registry) external onlyOwner {
-        dataRegistry = registry;
+    function setDataRegistry(IDataRegistryLike registry) external onlyConfig {
+        _l().dataRegistry = registry;
         emit DataRegistrySet(address(registry));
-    }
-
-    function transferOwnership(address newOwner) external onlyOwner {
-        emit OwnershipTransferred(owner, newOwner);
-        owner = newOwner;
     }
 
     /// @notice Resolve an app's anchor through its configured source. Never
     /// reverts: a missing/unusable/unavailable anchor comes back as `ok=false`
     /// (or `live=false`) so callers can report a reason instead of guessing.
     function resolveAnchor(address app) public view returns (AnchorView memory view_) {
-        if (anchorKind[app] == AnchorKind.DataRegistryCommitment) {
-            IDataRegistryLike registry = dataRegistry;
+        if (_l().anchorKind[app] == AnchorKind.DataRegistryCommitment) {
+            IDataRegistryLike registry = _l().dataRegistry;
             if (address(registry) == address(0)) return view_;
-            bytes32 commitmentId = anchorRef[app];
+            bytes32 commitmentId = _l().anchorRef[app];
             IDataRegistryLike.Record memory r = registry.recordOf(commitmentId);
             if (!r.exists) return view_;
             view_.ok = true;
@@ -216,12 +307,12 @@ contract BlobGate {
     {
         AnchorView memory view_ = resolveAnchor(app);
         if (!view_.ok || view_.root == bytes32(0)) return (false, type(uint256).max, 0);
-        if (anchorKind[app] == AnchorKind.DataRegistryCommitment) {
+        if (_l().anchorKind[app] == AnchorKind.DataRegistryCommitment) {
             return (view_.live, 0, 0);
         }
         blobCount = view_.locations.length;
         if (blobCount == 0) return (false, type(uint256).max, 0);
-        uint256 maxAge = maxAgeOf[app] == 0 ? DEFAULT_MAX_AGE : maxAgeOf[app];
+        uint256 maxAge = _l().maxAgeOf[app] == 0 ? DEFAULT_MAX_AGE : _l().maxAgeOf[app];
         uint256 oldest = type(uint256).max;
         for (uint256 i = 0; i < blobCount; i++) {
             if (view_.locations[i] < oldest) oldest = view_.locations[i];
@@ -234,11 +325,11 @@ contract BlobGate {
     /// @notice Throwing form: revert unless the app's frontend anchor is live.
     /// A consumer contract calls this at the top of a state-changing function.
     function requireLive(address app) external view {
-        if (!enforced[app]) return; // not gated: no-op
+        if (!_l().enforced[app]) return; // not gated: no-op
         AnchorView memory view_ = resolveAnchor(app);
         if (!view_.ok || view_.root == bytes32(0)) revert NoAnchor(app);
-        uint256 maxAge = maxAgeOf[app] == 0 ? DEFAULT_MAX_AGE : maxAgeOf[app];
-        if (anchorKind[app] == AnchorKind.DataRegistryCommitment) {
+        uint256 maxAge = _l().maxAgeOf[app] == 0 ? DEFAULT_MAX_AGE : _l().maxAgeOf[app];
+        if (_l().anchorKind[app] == AnchorKind.DataRegistryCommitment) {
             if (!view_.live) revert StaleAnchor(app, 0, maxAge);
             return;
         }
@@ -263,11 +354,11 @@ contract BlobGate {
         root = view_.root;
         bytes32 actual = sha256(payload);
         if (actual != root) revert PayloadMismatch(root, actual);
-        if (enforced[app]) {
+        if (_l().enforced[app]) {
             (bool live,, uint256 blobCount) = liveness(app);
-            if (anchorKind[app] == AnchorKind.Direct && blobCount == 0) revert NoAnchor(app);
+            if (_l().anchorKind[app] == AnchorKind.Direct && blobCount == 0) revert NoAnchor(app);
             if (!live) {
-                uint256 maxAge = maxAgeOf[app] == 0 ? DEFAULT_MAX_AGE : maxAgeOf[app];
+                uint256 maxAge = _l().maxAgeOf[app] == 0 ? DEFAULT_MAX_AGE : _l().maxAgeOf[app];
                 revert StaleAnchor(app, 0, maxAge);
             }
         }
@@ -275,6 +366,6 @@ contract BlobGate {
 
     /// @notice Whether `app` is subject to the gate.
     function isEnforced(address app) external view returns (bool) {
-        return enforced[app];
+        return _l().enforced[app];
     }
 }

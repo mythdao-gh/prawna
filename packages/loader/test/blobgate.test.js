@@ -513,3 +513,27 @@ test("checkBlobGate: a pinned blockTag is honoured for the age computation", asy
   const res = await checkBlobGate(eth2, "0xgate", "0xapp", { blockTag: PINNED, maxAge: 100 });
   assert.equal(res.live, true, "age 10 at the pinned block 500 <= maxAge 100");
 });
+
+// Regression: the fetch(bytes32) size check required 32 bytes MORE than the
+// ABI return actually contains (64 head + padded data), so every real fetch
+// failed with "need 1504" for a 1472-byte return. The exact ABI size must
+// pass; one byte short must fail.
+test("chainProviderFromConfig: an exact-size fetch(bytes32) return decodes", async () => {
+  const { chainProviderFromConfig } = await import("../src/runtime.js");
+  const body = "hello"; // 5 bytes -> padded to 32
+  const word = (n) => n.toString(16).padStart(64, "0");
+  const hex = "0x" + word(32) + word(body.length) + Buffer.from(body).toString("hex").padEnd(64, "0");
+  const eth = { async request() { return hex; } };
+  const provider = chainProviderFromConfig("0xgateway", eth);
+  assert.equal(await provider.fetch("mabc"), body);
+});
+
+test("chainProviderFromConfig: a fetch(bytes32) return one word short is an error", async () => {
+  const { chainProviderFromConfig } = await import("../src/runtime.js");
+  const word = (n) => n.toString(16).padStart(64, "0");
+  // declares 5 bytes but omits the data word
+  const hex = "0x" + word(32) + word(5);
+  const eth = { async request() { return hex; } };
+  const provider = chainProviderFromConfig("0xgateway", eth);
+  await assert.rejects(() => provider.fetch("mabc"), /returned 64 bytes/);
+});

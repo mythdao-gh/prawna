@@ -12,9 +12,7 @@
 import { spawn } from "node:child_process";
 import { ethers } from "ethers";
 import { loadKZG } from "kzg-wasm";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
+import { deployGateway, deployBlobGate, abiOf } from "./governed.mjs";
 import { assemble } from "../loader/src/index.js";
 import { publishBlobPayload } from "../publisher/src/index.js";
 import {
@@ -26,14 +24,6 @@ import {
 
 const ANVIL_PORT = 18797;
 const RPC = `http://127.0.0.1:${ANVIL_PORT}`;
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
-function compile(contract) {
-  const artifact = JSON.parse(
-    readFileSync(path.join(__dirname, `../../contracts/out/${contract}.sol/${contract}.json`), "utf-8")
-  );
-  return { abi: artifact.abi, bytecode: artifact.bytecode.object };
-}
 
 async function waitForRpc(url, tries = 50) {
   for (let i = 0; i < tries; i++) {
@@ -61,25 +51,10 @@ async function main() {
     provider
   );
 
-  // gateway + gate
-  const gw = compile("PrawnaGateway");
-  const px = compile("PrawnaProxy");
-  const logic = await new ethers.ContractFactory(gw.abi, gw.bytecode, owner).deploy();
-  await logic.waitForDeployment();
-  const initData = new ethers.Interface(gw.abi).encodeFunctionData("initialize", [
-    await owner.getAddress(),
-  ]);
-  const proxy = await new ethers.ContractFactory(px.abi, px.bytecode, owner).deploy(
-    await logic.getAddress(),
-    initData
-  );
-  await proxy.waitForDeployment();
-  const gatewayAddress = await proxy.getAddress();
-
-  const bg = compile("BlobGate");
-  const gate = await new ethers.ContractFactory(bg.abi, bg.bytecode, owner).deploy();
-  await gate.waitForDeployment();
-  const gateAddress = await gate.getAddress();
+  // G-8: gateway + gate are cores behind GovernedProxies on SEPARATE
+  // MultiBeacon ids (prawna.Gateway, prawna.BlobGate) — not coupled.
+  const { address: gatewayAddress } = await deployGateway(owner);
+  const { address: gateAddress, contract: gate } = await deployBlobGate(owner);
   console.log(`gateway ${gatewayAddress}, gate ${gateAddress}`);
 
   const graph = [
@@ -105,7 +80,7 @@ async function main() {
   console.log(`anchor root ${anchor.anchor.slice(0, 18)}..., locations ${anchor.locations.join(",")}`);
 
   // the contract agrees while fresh
-  const [liveFresh] = await new ethers.Contract(gateAddress, bg.abi, provider).liveness(gatewayAddress);
+  const [liveFresh] = await new ethers.Contract(gateAddress, abiOf("BlobGate"), provider).liveness(gatewayAddress);
   if (!liveFresh) throw new Error("contract says live=false while fresh");
 
   // gateTransactions passes while fresh
@@ -153,7 +128,7 @@ async function main() {
   // the contract's requireLive reverts too
   let reverted = false;
   try {
-    await new ethers.Contract(gateAddress, bg.abi, provider).requireLive(gatewayAddress);
+    await new ethers.Contract(gateAddress, abiOf("BlobGate"), provider).requireLive(gatewayAddress);
   } catch {
     reverted = true;
   }
@@ -166,7 +141,7 @@ async function main() {
   // the mismatch and not the liveness check by using a wrong payload
   let mismatch = false;
   try {
-    await new ethers.Contract(gateAddress, bg.abi, provider).requireLivePayload(
+    await new ethers.Contract(gateAddress, abiOf("BlobGate"), provider).requireLivePayload(
       gatewayAddress,
       ethers.toUtf8Bytes("wrong payload")
     );
