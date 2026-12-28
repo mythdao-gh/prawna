@@ -1,0 +1,3 @@
+[submodule "lib/governance"]
+	path = lib/governance
+	url = https://github.com/mythdao-gh/governance

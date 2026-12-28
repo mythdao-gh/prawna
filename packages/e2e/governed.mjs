@@ -1,7 +1,7 @@
 // G-8: deploy a prawna contract as a governance core behind a GovernedProxy
 // over its own MultiBeacon id. Shared by the e2e tests.
 //
-// Shape (eth/utils/governance):
+// Shape (the `governance` package, pinned as the lib/governance submodule):
 //   OwnedStructure(owner)  -> the MultiBeacon default structure
 //   MultiBeacon(structure)
 //   beacon.registerCore(id, coreImplementation, "")   (one-time, owner-gated)

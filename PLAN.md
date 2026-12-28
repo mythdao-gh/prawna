@@ -419,10 +419,16 @@ and the full browser suite passes at scale.
     breaks if the beacon core doesn't bump it. The governance plan's requirement
     to bump it is **withdrawn** (`797a3cc`) — bumping it is optional and
     informational only.
-  - prawna takes **no external dependencies** by design (no OZ). Adopting the
-    shared `eth/utils/governance` package (beacons, governance-owner adapter,
-    `AuthCore` in place of the inlined `SigCheck`) would be its first import
-    and is a deliberate decision, flagged for review.
+  - prawna takes **no external dependencies** by design (no OZ) apart from the
+    governance package. **Dependency pin (2026-12-28):** `eth/utils` was
+    retired and split into per-package repos, so governance is consumed as a
+    **commit-pinned git submodule** at `lib/governance`
+    (`github.com/mythdao-gh/governance` @
+    `a66909fee1027e53ab7b41ac2511cc9f9185af10`), with the remapping
+    `governance/=lib/governance/src/` — no sibling-path remapping, no
+    `allow_paths`. The submodule's own `lib/forge-std` is only used by its
+    tests (prawna imports only `src/`). `AuthCore` (the `auth` repo) is still
+    not adopted — BlobGit keeps its inlined `SigCheck`.
 
 ## Changelog
 

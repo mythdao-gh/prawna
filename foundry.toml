@@ -8,8 +8,7 @@ solc_version = "0.8.28"
 optimizer = true
 optimizer_runs = 200
 via_ir = true
-remappings = ["governance/=../eth/utils/governance/src/"]
-allow_paths = ["../eth"]
+remappings = ["governance/=lib/governance/src/"]
 
 [profile.default.rpc_endpoints]
 base = "${BASE_RPC_URL}"
