@@ -370,8 +370,9 @@ and the full browser suite passes at scale.
     shim is a **new implementation installed in the existing ERC-1967 slot via
     the current UUPS `upgradeTo`** (the old logic's `onlyOwner` gates the
     transition), then the beacon owns upgrades and the old slot is cleared —
-    never two upgrade authorities. The core must **bump `version` on beacon
-    upgrade**, because the loader watches it to detect a mid-session upgrade.
+    never two upgrade authorities. The core should still **bump `version` on
+    beacon upgrade** (cheap, and it is the natural signal) — but note the
+    correction below: **no client reads `version` today**.
   - **`BlobGate` is a fresh deployment + re-point** — it is plain with no proxy
     slot, so its address cannot be preserved. Its address is load-bearing
     (`GroupRegistry.gateOf` per group, corelay's adapter, the frozen cross-repo
@@ -383,6 +384,18 @@ and the full browser suite passes at scale.
     (`steel`/`receipts`/`imageId`); beaconing it only moves them to storage.
   - **`BlobKzg`, `ChunkLib` are libraries**; the gateway's `create2` pieces are
     data contracts — both stay as they are.
+  - **Correction (2026-12-27, found while re-reading §5): the loader does NOT
+    read `version`.** A comment on `PrawnaGateway.version` claimed it "lets the
+    loader detect a gateway upgrade mid-session", and that claim was repeated
+    back to the governance plan as a fact. Grepping the tree: no read of
+    `version()` (selector `0x54fd4d50`) anywhere in `packages/loader`,
+    `packages/publisher`, `packages/e2e` or the Foundry tests; the loader has
+    no upgrade/implementation detection at all (no ERC-1967 slot read either).
+    So `version` is a cheap signal a reader *could* watch, not a hook that
+    exists. The comment now says so. Consequence for the migration: nothing
+    breaks if the beacon core doesn't bump it, but the plan's "the loader's
+    staleness detection silently dies" rationale for bumping is void — bump it
+    for the signal, not because a consumer depends on it.
   - prawna takes **no external dependencies** by design (no OZ). Adopting the
     shared `eth/utils/governance` package (beacons, governance-owner adapter,
     `AuthCore` in place of the inlined `SigCheck`) would be its first import

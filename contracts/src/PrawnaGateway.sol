@@ -23,8 +23,12 @@ contract PrawnaGateway {
     }
 
     address public owner;
-    /// keccak256 of the current implementation address, bumped on upgrade —
-    /// lets the loader detect a gateway upgrade mid-session.
+    /// Bumped on upgrade (by authorizeUpgrade today, by a beacon core after a
+    /// governance migration). NOTE: no client reads this today — the loader has
+    /// no mid-session upgrade detection (checked: no read of `version()` in
+    /// packages/loader or packages/e2e). It is a cheap upgrade signal a reader
+    /// *could* watch; treat a stale value as unconstrained, not as proof the
+    /// implementation is unchanged. Lives in storage slot 1 (don't move it).
     uint256 public version;
 
     /// O-1: the content anchor. keccak256(concat(entryId32, sha256_i...)) over
