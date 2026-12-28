@@ -424,7 +424,7 @@ and the full browser suite passes at scale.
     retired and split into per-package repos, so governance is consumed as a
     **commit-pinned git submodule** at `lib/governance`
     (`github.com/mythdao-gh/governance` @
-    `a66909fee1027e53ab7b41ac2511cc9f9185af10`), with the remapping
+    `fafd8a217e5ceac6addfde7a1cf505c256b397fa`), with the remapping
     `governance/=lib/governance/src/` — no sibling-path remapping, no
     `allow_paths`. The submodule's own `lib/forge-std` is only used by its
     tests (prawna imports only `src/`). `AuthCore` (the `auth` repo) is still
