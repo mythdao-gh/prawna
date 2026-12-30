@@ -385,14 +385,18 @@ protocol):
 > `BlobGit.sol`, `BlobGitVerifier.sol` and their tests left prawna (the
 > contracts now live at `blobgit/contracts/`), and steel-restole's
 > `crates/steel-blobgit`, the per-backend blobgit guests + tests and the
-> conformance vector module moved there too. The new repo pins **both**
-> dependencies by commit: `steel-restole` @ `ed11afb` (filtered history) and
-> `prawna` @ `0613eb7` (via `prawna-blob`, for the `PRAWNAB1` payload framing).
+> conformance vector module moved there too. The new repo depends on **both**
+> parents by pinned commit (both directions one-way, blobgit → parent):
+> `steel-restole` @ `a60b4ef` (steel-core + the 4 backend core crates; its
+> `SteelValidator.sol` is the adapter for `BlobGitVerifier`'s `ISteelValidator`
+> ctor param) and `prawna` @ `f9d07e2` (via `prawna-blob`, for the `PRAWNAB1`
+> payload framing, used by `blobgit::pack`).
 > Everything below is the design history; the code is in `mythdao-gh/blobgit`
-> at `0599712`. See also `mythdao-gh/blobgit/docs/CONSUMERS.md` for the
+> at `0b11562`. See also `mythdao-gh/blobgit/docs/CONSUMERS.md` for the
 > `IBlobAnchorSource` (no-arg) vs `blobAnchorOf(repoId)` shape difference.
 > prawna no longer has a BlobGit/BlobGitVerifier contract (102 Foundry tests
-> remain here; the 42 blobgit tests live in the new repo).
+> remain here; the 42 blobgit tests live in the new repo; blobgit also carries
+> 4 per-backend guest e2e tests, risc0 2 / ziren 1 / airbender 1 / sp1 1).
 
 A human or a browser never needs this: the refs are chain state and the blobs
 are content-addressed, so plain `eth_call` + hash checks are the native way to
