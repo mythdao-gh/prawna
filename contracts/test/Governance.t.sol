@@ -21,9 +21,8 @@ interface VmG {
 /// G-8: prawna's contracts on the governance system.
 ///
 /// The gateway and BlobGate are cores behind GovernedProxies over separate
-/// MultiBeacon ids (`prawna.Gateway`, `prawna.BlobGate`); BlobGit /
-/// BlobGitVerifier stay plain (no governance surface); ChunkLib pieces are
-/// plain data.
+/// MultiBeacon ids (`prawna.Gateway`, `prawna.BlobGate`); ChunkLib pieces are
+/// plain data. (BlobGit/BlobGitVerifier moved to the mythdao-gh/blobgit repo.)
 contract GovernanceTest {
     VmG constant vm = VmG(address(uint160(uint256(keccak256("hevm cheat code")))));
 

@@ -377,9 +377,9 @@ and the full browser suite passes at scale.
   consulting `IGovernanceAuthority.isAuthorized(core, caller, selector, data)`);
   the legacy ABI selectors (`enforced`, `maxAgeOf`, `blobAnchor`, `blobHashes`,
   `blobLocations`, `liveness`, `requireLive`, `requireLivePayload`) are
-  unchanged and pinned by `contracts/test/Governance.t.sol`; `BlobGit`,
-  `BlobGitVerifier`, `BlobKzg`, `ChunkLib` and the `create2` pieces stay
-  unwrapped. Foundry 144 tests (13 suites, including the new governance suite),
+  unchanged and pinned by `contracts/test/Governance.t.sol`; `BlobKzg`,
+  `ChunkLib` and the `create2` pieces stay unwrapped. (`BlobGit` /
+  `BlobGitVerifier` moved to `mythdao-gh/blobgit` on 2026-12-30.) Foundry 144 tests (13 suites, including the new governance suite),
   loader 46, repost 5, publisher 3, all five e2e proofs green.
   prawna's disposition as decided during review:
   - **`PrawnaGateway` keeps its address** — it is the CREATE2 deployer of every
